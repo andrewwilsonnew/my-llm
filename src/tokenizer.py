@@ -1,0 +1,52 @@
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+# One id per distinct character: tiny vocab, but every word costs one token per letter.
+class CharTokenizer:
+    def __init__(self, chars):
+        self.chars = chars
+        self.stoi = {c: i for i, c in enumerate(chars)}
+        self.vocab_size = len(chars)
+
+    @classmethod
+    def train(cls, text):
+        return cls(sorted(set(text)))
+
+    def encode(self, text):
+        return [self.stoi[c] for c in text]
+
+    def decode(self, ids):
+        return "".join(self.chars[i] for i in ids)
+
+    def state(self):
+        return {"kind": "char", "chars": self.chars}
+
+# Byte-level BPE: starts from the 256 byte values and repeatedly merges the most frequent adjacent pair,
+# so common words and suffixes ("thou", "ing", "MENENIUS:") become single tokens. Any text is encodable.
+class BPETokenizer:
+    def __init__(self, tok):
+        self.tok = tok
+        self.vocab_size = tok.get_vocab_size()
+
+    @classmethod
+    def train(cls, text, vocab_size):
+        tok = Tokenizer(models.BPE())
+        tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)  # merges never cross word boundaries
+        tok.decoder = decoders.ByteLevel()
+        trainer = trainers.BpeTrainer(vocab_size=vocab_size, initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+        tok.train_from_iterator(text.splitlines(keepends=True), trainer)
+        return cls(tok)
+
+    # Line by line, so the Rust tokenizer spreads a big corpus over every core; whole-text encode is single-threaded.
+    def encode(self, text):
+        return [i for e in self.tok.encode_batch(text.splitlines(keepends=True)) for i in e.ids]
+
+    def decode(self, ids):
+        return self.tok.decode(ids)
+
+    def state(self):
+        return {"kind": "bpe", "json": self.tok.to_str()}
+
+# Rebuilds the tokenizer stored in a checkpoint; checkpoints from before tokenizer.py only stored "chars".
+def from_checkpoint(ckpt):
+    s = ckpt.get("tokenizer") or {"kind": "char", "chars": ckpt["chars"]}
+    return CharTokenizer(s["chars"]) if s["kind"] == "char" else BPETokenizer(Tokenizer.from_str(s["json"]))
