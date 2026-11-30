@@ -1,4 +1,5 @@
-import argparse, math, time
+import argparse, json, math, os, time
+from array import array
 from dataclasses import asdict
 import torch
 from model import Config, GPT
@@ -18,14 +19,88 @@ p.add_argument("--dropout", type=float, default=0.2)  # 0 when the data is seen 
 args = p.parse_args()
 
 ckpt = torch.load(args.resume) if args.resume else None
-text = open(args.text).read()
-n = int(0.9 * len(text))
-train_text, val_text = text[:n], text[n:]  # hold out the last 10% to measure generalisation, not memorisation
-# A resumed model must keep its original token -> id mapping; a new tokenizer only sees the training text.
-tok = from_checkpoint(ckpt) if ckpt else BPETokenizer.train(train_text, args.bpe) if args.bpe else CharTokenizer.train(text)
-train_data, val_data = torch.tensor(tok.encode(train_text)), torch.tensor(tok.encode(val_text))
-chars_per_token = len(val_text) / len(val_data)
-print(f"vocab {tok.vocab_size}, {chars_per_token:.2f} chars/token, {len(train_data)} train tokens")
+
+# Tokenizing is slow on a big corpus (1% of Wikipedia: ~25s, mostly training the BPE), so the first run caches the
+# result beside the text: <name>.<tokenizer>.tokens.bin holds the train ids then the val ids as raw uint16 (int32 if
+# the vocab needs it), and .tokens.json the tokenizer and counts. Later runs memory-map the .bin, so ids are paged in
+# from disk as batches touch them instead of all sitting in RAM. Changing the text file's size or mtime rebuilds it.
+ckpt_tok = from_checkpoint(ckpt) if ckpt else None
+vocab = ckpt_tok.vocab_size if isinstance(ckpt_tok, BPETokenizer) else None if ckpt else args.bpe
+spec = f"bpe{vocab}" if vocab else "char"
+cache = f"{os.path.splitext(args.text)[0]}.{spec}.tokens"
+stat = os.stat(args.text)
+source = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "split": 0.9}
+DTYPES = {"uint16": ("H", torch.uint16), "int32": ("i", torch.int32)}  # array typecode and torch dtype, both native-endian
+
+def load_cache():
+    try:
+        meta = json.load(open(cache + ".json"))
+        n_ids = meta["train_tokens"] + meta["val_tokens"]
+        complete = os.path.getsize(cache + ".bin") == n_ids * array(DTYPES[meta["dtype"]][0]).itemsize
+    except (OSError, ValueError, KeyError):
+        return None
+    # A resumed model must keep its original token -> id mapping, so the cached ids must come from that same tokenizer;
+    # a new run wants one trained on this text, not one a resumed run brought in from its checkpoint.
+    same_tok = (from_checkpoint({"tokenizer": meta["tokenizer"]}).state() == ckpt_tok.state() if ckpt
+                else meta["trained_here"])
+    return meta if complete and meta["source"] == source and same_tok else None
+
+# The corpus is streamed in chunks rather than read whole: 1% of Wikipedia is 287M chars, which Python stores at
+# 4 bytes/char (one emoji does it), and its token ids as a Python list cost ~36 bytes each.
+CHUNK = 1 << 22  # 4M chars: big enough for the Rust tokenizer to use every core, small enough to keep memory flat
+
+def chunks():
+    with open(args.text) as f:
+        while chunk := f.read(CHUNK):
+            yield chunk + f.readline()  # finish the line, so no line (the BPE encoding unit) is split across chunks
+
+def split_chunks(n):  # (train part, val part) of each chunk, cut at character n
+    pos = 0
+    for c in chunks():
+        cut = min(max(n - pos, 0), len(c))
+        yield c[:cut], c[cut:]
+        pos += len(c)
+
+def build_cache():
+    total, chars = 0, set()
+    for c in chunks():  # first pass: length for the split point, plus the alphabet for a char tokenizer
+        total += len(c)
+        if not ckpt and not args.bpe:
+            chars.update(c)
+    n = int(0.9 * total)  # hold out the last 10% to measure generalisation, not memorisation
+    # A new tokenizer only sees the training text.
+    tok = ckpt_tok or (BPETokenizer.train((t for t, _ in split_chunks(n) if t), args.bpe) if args.bpe
+                       else CharTokenizer(sorted(chars)))
+    dtype = "uint16" if tok.vocab_size <= 1 << 16 else "int32"
+    encode = lambda text: array(DTYPES[dtype][0], tok.encode(text))
+    n_train, val_parts, val_chars = 0, [], 0
+    with open(cache + ".bin.part", "wb") as f:  # train ids go straight to disk; the val 10% waits to be written after them
+        for t, v in split_chunks(n):
+            if t:
+                ids = encode(t)
+                ids.tofile(f)
+                n_train += len(ids)
+            if v:
+                val_parts.append(encode(v))
+                val_chars += len(v)
+        for ids in val_parts:
+            ids.tofile(f)
+    meta = {"source": source, "tokenizer": tok.state(), "trained_here": not ckpt, "dtype": dtype, "train_tokens": n_train,
+            "val_tokens": sum(map(len, val_parts)), "val_chars": val_chars}
+    os.replace(cache + ".bin.part", cache + ".bin")  # renamed only once complete, .json last, so a killed run leaves no
+    json.dump(meta, open(cache + ".json.part", "w"))  # half-written cache that looks valid
+    os.replace(cache + ".json.part", cache + ".json")
+    return meta
+
+meta = load_cache()
+print(f"tokens from {cache}.bin" if meta else f"tokenizing {args.text} into {cache}.bin")
+meta = meta or build_cache()
+tok = ckpt_tok or from_checkpoint({"tokenizer": meta["tokenizer"]})
+n_train, n_val = meta["train_tokens"], meta["val_tokens"]
+data = torch.from_file(cache + ".bin", shared=False, size=n_train + n_val, dtype=DTYPES[meta["dtype"]][1])  # memory-mapped
+train_data, val_data = data[:n_train], data[n_train:]
+chars_per_token = meta["val_chars"] / n_val
+print(f"vocab {tok.vocab_size}, {chars_per_token:.2f} chars/token, {n_train} train tokens")
 
 cfg = Config(**ckpt["cfg"]) if ckpt else Config(vocab_size=tok.vocab_size, seq_len=256,
                                                  d_model=args.d_model, n_layers=args.layers, n_heads=args.heads, dropout=args.dropout)
@@ -50,8 +125,8 @@ if ckpt:
 def get_batch(split):
     d = train_data if split == "train" else val_data
     ix = torch.randint(len(d) - cfg.seq_len - 1, (batch,))
-    x = torch.stack([d[i:i + cfg.seq_len] for i in ix]).to(device)
-    y = torch.stack([d[i + 1:i + cfg.seq_len + 1] for i in ix]).to(device)  # targets = inputs shifted by one
+    x = torch.stack([d[i:i + cfg.seq_len] for i in ix]).to(device).long()
+    y = torch.stack([d[i + 1:i + cfg.seq_len + 1] for i in ix]).to(device).long()  # targets = inputs shifted by one
     return x, y
 
 @torch.no_grad()

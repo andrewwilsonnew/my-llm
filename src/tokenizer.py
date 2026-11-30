@@ -27,13 +27,15 @@ class BPETokenizer:
         self.tok = tok
         self.vocab_size = tok.get_vocab_size()
 
+    # texts: the training text as one string, or an iterable of chunks so a big corpus never sits in memory whole.
     @classmethod
-    def train(cls, text, vocab_size):
+    def train(cls, texts, vocab_size):
         tok = Tokenizer(models.BPE())
         tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)  # merges never cross word boundaries
         tok.decoder = decoders.ByteLevel()
         trainer = trainers.BpeTrainer(vocab_size=vocab_size, initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
-        tok.train_from_iterator(text.splitlines(keepends=True), trainer)
+        texts = [texts] if isinstance(texts, str) else texts
+        tok.train_from_iterator((t.splitlines(keepends=True) for t in texts), trainer)  # one list of lines per chunk
         return cls(tok)
 
     # Line by line, so the Rust tokenizer spreads a big corpus over every core; whole-text encode is single-threaded.

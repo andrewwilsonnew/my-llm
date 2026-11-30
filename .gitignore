@@ -1,3 +1,6 @@
 __pycache__/
 *.pt
 src/wikipedia*
+*.tokens.bin
+*.tokens.json
+*.part

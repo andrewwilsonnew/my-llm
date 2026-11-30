@@ -2,6 +2,7 @@
 # Hugging Face dataset wikimedia/wikipedia (20231101.en, 41 parquet shards, ~6.4M articles, markup already stripped).
 # Usage: python get_wikipedia.py [percent]
 import os, sys, urllib.request
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 SHARDS = 41
@@ -14,16 +15,18 @@ if not os.path.exists(SHARD):
     urllib.request.urlretrieve(URL, SHARD + ".part")
     os.rename(SHARD + ".part", SHARD)  # only a complete download gets the real name
 
-articles = pq.read_table(SHARD, columns=["title", "text"]).to_pylist()
+shard = pq.ParquetFile(SHARD)
+batches = lambda *cols: shard.iter_batches(1000, columns=list(cols))  # 1,000 articles at a time, never the whole shard
 # Estimate the whole of Wikipedia as 41 copies of this shard, then keep articles until we hit the target size.
-target = int(sum(len(a["text"]) for a in articles) * SHARDS * percent / 100)
-out, size = [], 0
-for a in articles:
-    if size >= target:
-        break
-    out.append(f"{a['title']}\n\n{a['text'].strip()}\n\n\n")  # title as a heading; two blank lines between articles
-    size += len(out[-1])
-
+# Lengths are summed in Arrow (code points, same as Python len) so no Python strings are built for this pass.
+target = int(sum(pc.sum(pc.utf8_length(b.column("text"))).as_py() for b in batches("text")) * SHARDS * percent / 100)
 name = f"wikipedia_{percent:g}pct.txt"
-open(name, "w", encoding="utf-8").write("".join(out))
-print(f"{name}: {len(out):,} of {len(articles):,} articles, {size:,} chars")
+kept = size = 0
+with open(name, "w", encoding="utf-8") as out:
+    for a in (a for b in batches("title", "text") for a in b.to_pylist()):
+        if size >= target:
+            break
+        s = f"{a['title']}\n\n{a['text'].strip()}\n\n\n"  # title as a heading; two blank lines between articles
+        out.write(s)
+        kept, size = kept + 1, size + len(s)
+print(f"{name}: {kept:,} of {shard.metadata.num_rows:,} articles, {size:,} chars")

@@ -9,7 +9,7 @@ input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
-| `src/train.py` | Training loop: 90/10 train/val split, cosine LR, best-val checkpointing |
+| `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a ~1% English Wikipedia text file from `wikimedia/wikipedia` |
@@ -25,7 +25,15 @@ cd src
 python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
 python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
 python sample.py bpe.pt --prompt "ROMEO:" --tokens 300
+python get_wikipedia.py 1                                          # -> wikipedia_1pct.txt (downloads a 420MB shard)
+python train.py wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out wiki.pt
 ```
+
+The first run on a text tokenizes it in 4M-character chunks and caches the result beside it:
+`<name>.<tokenizer>.tokens.bin` holds the train then val token ids as raw uint16 (int32 for vocabs over 65,536), and
+`<name>.<tokenizer>.tokens.json` holds the tokenizer and counts, e.g. `wikipedia_1pct.bpe32768.tokens.bin`. Later runs
+with the same tokenizer memory-map the `.bin` instead of re-tokenizing: for 1% of Wikipedia that is 0.2s instead of
+~22s, most of which is training the BPE. Editing the text rebuilds the cache; delete the files to force it.
 
 Model size flags: `--d-model`, `--layers`, `--heads`, `--lr`, `--dropout`. `--resume ckpt.pt` continues a run.
 
@@ -44,8 +52,9 @@ Defaults (d_model 384, 6 layers, 6 heads, ~10.6M params plus embeddings, dropout
 
 Without dropout the Tiny Shakespeare model memorises: train loss falls to 0.09 while val loss rises to 4.0.
 A 57M-parameter model (d768, 8 layers) on the complete works overfit after ~1,500 steps (best 1.901 bits/char).
-The Wikipedia trial needs more than 16GB of RAM as written: the whole corpus and the 32K-vocab logits
-are held in memory at once.
+The Wikipedia trial was run when the whole corpus was held in memory, which needed more than 16GB of RAM. Now that it
+is streamed and cached, a 30-step run from the cache peaks at 8.0GB on MPS (0.65GB resident), mostly the 32K-vocab
+logits: 32 x 256 x 32,768 floats is 1GB per batch, before gradients.
 
 ## License
 
