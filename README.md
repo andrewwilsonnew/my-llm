@@ -46,3 +46,7 @@ Without dropout the Tiny Shakespeare model memorises: train loss falls to 0.09 w
 A 57M-parameter model (d768, 8 layers) on the complete works overfit after ~1,500 steps (best 1.901 bits/char).
 The Wikipedia trial needs more than 16GB of RAM as written: the whole corpus and the 32K-vocab logits
 are held in memory at once.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The Shakespeare texts are public domain.
