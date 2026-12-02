@@ -6,3 +6,5 @@ src/wikipedia*
 *.part
 src/smoltalk*
 src/chat_*.jsonl
+src/runpod_logs/
+.venv/

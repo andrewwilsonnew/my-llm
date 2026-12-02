@@ -75,3 +75,26 @@ def train_step(model, fwd, opt, sched, autocast, next_batch, accum, **forward_kw
     opt.step()
     sched.step()
     return loss
+
+# Training windows: the train ids cut into non-overlapping seq_len windows, each visited once per pass in a shuffled
+# order. Random start positions (sampling with replacement) would leave ~37% of the data unseen after one pass's worth
+# of steps (1 - 1/e) while repeating other parts. Each pass also shifts the grid by a random offset, so a small text
+# that is seen many times isn't always cut at the same places. The pass and position are saved in checkpoints.
+class Windows:
+    def __init__(self, n_tokens, T, seed, epoch=0, pos=0):
+        self.n, self.T, self.seed, self.epoch, self.pos = (n_tokens - 1) // T - 1, T, seed, epoch, pos  # -1: room to shift
+        self.order = self.shuffle()
+
+    def shuffle(self):
+        g = torch.Generator().manual_seed(self.seed * 100_003 + self.epoch)
+        return torch.randint(self.T, (1,), generator=g) + torch.randperm(self.n, generator=g) * self.T
+
+    def next(self, batch):
+        if self.pos + batch > self.n:  # the few windows left over don't make a batch; they come round next pass
+            self.epoch, self.pos = self.epoch + 1, 0
+            self.order = self.shuffle()
+        self.pos += batch
+        return self.order[self.pos - batch:self.pos]
+
+    def state(self):
+        return {"seed": self.seed, "epoch": self.epoch, "pos": self.pos}

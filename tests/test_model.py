@@ -1,0 +1,76 @@
+from dataclasses import asdict
+import torch
+from model import Config, GPT
+
+# 1. KV cache: cached generation must match recomputing everything. Greedy (top_k=1) makes it deterministic.
+
+def test_cached_generation_matches_uncached(tiny_model):
+    m = tiny_model(n_kv_heads=2)
+    idx = torch.randint(300, (2, 5))
+    n = m.cfg.seq_len - idx.shape[1]  # exactly fill the window, before any cache rebuild
+    assert torch.equal(m.generate(idx, n, top_k=1, use_cache=False), m.generate(idx, n, top_k=1))
+
+def test_cache_rebuild_matches_windowed_reference(tiny_model):
+    # Past a full window the cache is rebuilt from the last 3/4 of it, so a token's context is what the cache holds,
+    # not the uncached path's full window. Reference: uncached greedy over exactly that context.
+    m, T = tiny_model(), 32
+    idx = torch.randint(300, (1, 5))
+    out = m.generate(idx, 100, top_k=1)
+    ref, start, cache_len, keep = idx.clone(), 0, 0, T
+    for _ in range(100):
+        if cache_len in (0, T):
+            start = max(0, ref.shape[1] - keep)
+            cache_len, keep = ref.shape[1] - start, T - T // 4
+        else:
+            cache_len += 1
+        logits, _ = m(ref[:, start:])
+        ref = torch.cat([ref, logits[:, -1].argmax(-1, keepdim=True)], 1)
+    assert torch.equal(out, ref)
+
+# 2. sparse_targets (fine-tuning) must compute the same loss as the full output layer.
+
+def test_sparse_targets_loss_equals_dense(tiny_model):
+    m = tiny_model()
+    x = torch.randint(300, (3, 32))
+    y = x.clone()
+    y[:, :20] = -100   # prompt positions
+    y[2, 25:] = -100   # padding
+    dense, sparse = m(x, y)[1], m(x, y, sparse_targets=True)[1]
+    assert torch.allclose(dense, sparse, atol=1e-6)
+
+# 8. Grouped-query attention, and checkpoints saved before n_kv_heads existed.
+
+def test_gqa_trains_and_shrinks_qkv(tiny_model):
+    full, gqa = tiny_model(), tiny_model(n_kv_heads=1)
+    x = torch.randint(300, (2, 16))
+    loss = gqa.train()(x, x)[1]
+    loss.backward()
+    assert torch.isfinite(loss) and gqa.embed.weight.grad is not None
+    assert sum(p.numel() for p in gqa.parameters()) < sum(p.numel() for p in full.parameters())
+
+def test_checkpoint_without_kv_heads_still_loads(tiny_model):
+    old = tiny_model()
+    cfg = asdict(old.cfg)
+    del cfg["n_kv_heads"]  # as stored by checkpoints from before GQA
+    new = GPT(Config(**cfg))
+    new.load_state_dict(old.state_dict())  # raises on any missing key or shape mismatch
+    assert new.blocks[0].attn.qkv.weight.shape == (3 * cfg["d_model"], cfg["d_model"])
+
+# 9. Repetition penalty.
+
+class FixedLogits(GPT):  # always predicts the same scores, so the penalty's effect on the choice is easy to read
+    def forward(self, idx, targets=None, cache=None, sparse_targets=False):
+        return torch.tensor([2.0, -2.0, 1.0, 0.5]).expand(idx.shape[0], idx.shape[1], 4), None
+
+def test_repetition_penalty():
+    m = FixedLogits(Config(vocab_size=4, seq_len=16, d_model=8, n_layers=1, n_heads=2))
+    idx = torch.tensor([[0, 1]])  # tokens 0 (logit 2) and 1 (logit -2) are recent
+    pick = lambda pen: next(m.stream(idx, 1, top_k=1, use_cache=False, repetition_penalty=pen)).item()
+    assert pick(1.0) == 0   # off: the top logit wins
+    assert pick(1.5) == 0   # 2 / 1.5 = 1.33 still beats token 2's 1.0
+    assert pick(3.0) == 2   # 2 / 3 = 0.67 loses to 1.0; token 1 goes -2 * 3 = -6, further down, never up
+
+def test_repetition_penalty_off_is_unchanged(tiny_model):
+    m = tiny_model()
+    idx = torch.randint(300, (1, 4))
+    assert torch.equal(m.generate(idx, 20, top_k=1), m.generate(idx, 20, top_k=1, repetition_penalty=1.0))

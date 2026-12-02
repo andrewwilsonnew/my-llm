@@ -8,6 +8,8 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | File | What it does |
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
+| `src/wikiclean.py` | Strips Wikipedia back matter (empty reference headings, category tags) from articles |
+| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~7s |
 | `src/common.py` | Shared helpers: device, checkpoint loading, AdamW + LR schedule, bf16/compile, a training step, safe saves and downloads |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
@@ -24,7 +26,8 @@ are included; both are public domain.
 ## Usage
 
 ```sh
-pip install -r requirements.txt
+uv venv --python 3.15 .venv && source .venv/bin/activate   # or python -m venv .venv
+uv pip install -r requirements-dev.txt                       # requirements.txt plus pytest
 cd src
 python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
 python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
@@ -137,6 +140,23 @@ python serve.py bpe.pt wiki.pt --port 9000
   3/4 of it; until then output is identical to the uncached path (`generate(..., use_cache=False)`).
 - A char model drops prompt characters it never saw in training instead of failing.
 - It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
+
+## Tests
+
+```sh
+python -m pytest        # from the repo root; pytest.ini puts src/ on the path
+```
+
+The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
+models and synthetic text, with no downloads or checkpoints:
+
+- KV-cached generation matches the uncached path, including past a cache rebuild
+- `sparse_targets` loss equals the full loss; grouped-query attention trains; pre-GQA checkpoints still load
+- the repetition penalty's maths, and that 1.0 leaves output unchanged
+- the chat template: what the loss mask trains on, cutting at reply boundaries, vocab growth keeping old weights tied
+- the window sampler covers each window once per pass and resumes in order
+- back-matter stripping keeps real content (bibliographies, list-only articles)
+- `train.py` holds out every Nth document for val, and resumes from `.last.pt` and from old-format checkpoints
 
 ## Results
 
