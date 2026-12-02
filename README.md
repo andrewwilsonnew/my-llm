@@ -2,8 +2,8 @@
 
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
-SwiGLU feed-forward, causal multi-head attention via `scaled_dot_product_attention`, and tied
-input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
+SwiGLU feed-forward, causal attention via `scaled_dot_product_attention` with optional grouped-query attention, and
+tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 
 | File | What it does |
 |---|---|
@@ -37,30 +37,42 @@ The first run on a text tokenizes it in 4M-character chunks and caches the resul
 with the same tokenizer memory-map the `.bin` instead of re-tokenizing: for 1% of Wikipedia that is 0.2s instead of
 ~22s, most of which is training the BPE. Editing the text rebuilds the cache; delete the files to force it.
 
-Model size flags: `--d-model`, `--layers`, `--heads`, `--lr`, `--dropout`. `--resume ckpt.pt` continues a run.
+Model flags: `--d-model`, `--layers`, `--heads`, `--kv-heads` (grouped-query attention: fewer key/value heads, each
+shared by a group of query heads), `--seq-len` (context window, default 256), `--lr`, `--dropout`.
+Data flags: `--val-frac` (held-out fraction, default 0.1; part of the cache key), `--seed` (window order).
+
+Training visits the text as non-overlapping `--seq-len` windows, each once per pass in shuffled order, rather than at
+random offsets, which would leave ~37% of the data unseen after a pass's worth of steps. Val loss is measured on the
+same fixed windows every time. At each eval `<out>.last.pt` is saved with the latest weights and the position in the
+data, alongside `<out>` for the best val loss; `--resume <out>.last.pt` continues exactly where a run stopped.
 Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forward passes per optimizer step, default 1),
 `--bf16` and `--compile` (both on by default with CUDA, off otherwise; `--no-bf16` / `--no-compile` turn them off).
 
 ## Training on all of Wikipedia
 
 All of English Wikipedia is ~28.7B chars, roughly 6.7B tokens with a 32K BPE, which suits a GPT-2-small-sized model
-(124M params) more than the default 23M one. Build the text and token cache on a cheap CPU machine, then train on a GPU:
+(110M params with this vocab) more than the default 23M one. `get_wikipedia.py` ends each article with an
+`<|endoftext|>` token, so the model learns where articles end; `serve.py` stops generating when it produces one. Build
+the text and token cache on a cheap CPU machine, then train on a GPU:
 
 ```sh
 python get_wikipedia.py 100 --delete-shards       # -> wikipedia_100pct.txt (~29GB); downloads ~17GB of shards one by one
-python train.py wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --tokenize-only   # ~13GB token cache, then exits
-python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --dropout 0 \
-    --d-model 768 --layers 12 --heads 12 --lr 6e-4 --batch 64 --accum 32 --out wiki_full.pt
+python train.py wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --tokenize-only  # ~13GB cache
+python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --dropout 0 \
+    --d-model 768 --layers 12 --heads 12 --kv-heads 4 --seq-len 1024 --lr 6e-4 --batch 16 --accum 32 --out wiki_full.pt
 ```
 
 - `--bpe-chars` trains the tokenizer on only the first 500M chars; the merges are settled long before 29GB, and
-  training on all of it is slow and needs RAM for every distinct word. Pass the same value on every run, since it is
-  part of the cache key.
-- `--batch 64 --accum 32` gives 64 x 32 x 256 = 524K tokens per step, so 13,000 steps is about one pass. The run
+  training on all of it is slow and needs RAM for every distinct word. Pass the same `--bpe-chars` and `--val-frac`
+  on every run, since both are part of the cache key.
+- `--seq-len 1024 --batch 16 --accum 32` gives 524K tokens per step, so 13,000 steps is about one pass. The run
   prints tokens per step and passes over the data at startup. If the GPU runs out of memory, halve `--batch` and
   double `--accum`; the result is the same.
-- The 10% validation split is held out of training; on Wikipedia that is ~670M tokens, far more than evaluation needs.
-- Keep the text, token cache and checkpoints on a network volume, so they outlive the pod.
+- `--val-frac 0.005` holds out ~33M tokens, plenty for evaluation, instead of the default 10% (~670M).
+- `--kv-heads 4` shares each key/value head among 3 query heads. That trims ~9.4M of the 110M params; its real saving, a 3x smaller
+  KV cache, needs a KV-cached `generate`, which `model.py` doesn't have yet.
+- Keep the text, token cache and checkpoints on a network volume, so they outlive the pod. If the pod dies, resume
+  with `--resume wiki_full.last.pt` and the same flags.
 
 ## Web UI
 
@@ -79,6 +91,10 @@ python serve.py bpe.pt wiki.pt --port 9000
 - It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
 
 ## Results
+
+These were measured before the shuffled-window sampler, the fixed val set, the scaled residual init and the
+no-decay norm gains. In a 300-step check on Tiny Shakespeare (char, defaults) those changes took val loss from
+1.868 to 1.733 at the same speed.
 
 Defaults (d_model 384, 6 layers, 6 heads, ~10.6M params plus embeddings, dropout 0.2, 2,500 steps of
 32 x 256 tokens). Bits per character is the comparable number across tokenizers.

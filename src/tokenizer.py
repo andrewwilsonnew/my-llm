@@ -1,11 +1,14 @@
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
+EOT = "<|endoftext|>"  # marks the end of a document (get_wikipedia.py puts one after each article), as in GPT-2
+
 # One id per distinct character: tiny vocab, but every word costs one token per letter.
 class CharTokenizer:
     def __init__(self, chars):
         self.chars = chars
         self.stoi = {c: i for i, c in enumerate(chars)}
         self.vocab_size = len(chars)
+        self.eot = None  # a char model has no document-end token
 
     @classmethod
     def train(cls, text):
@@ -26,6 +29,7 @@ class BPETokenizer:
     def __init__(self, tok):
         self.tok = tok
         self.vocab_size = tok.get_vocab_size()
+        self.eot = tok.token_to_id(EOT)  # None for tokenizers trained before EOT existed
 
     # texts: the training text as one string, or an iterable of chunks so a big corpus never sits in memory whole.
     @classmethod
@@ -33,7 +37,9 @@ class BPETokenizer:
         tok = Tokenizer(models.BPE())
         tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)  # merges never cross word boundaries
         tok.decoder = decoders.ByteLevel()
-        trainer = trainers.BpeTrainer(vocab_size=vocab_size, initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+        # A special token is matched whole in the input before BPE runs, so EOT is always one id, never merged into text.
+        trainer = trainers.BpeTrainer(vocab_size=vocab_size, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+                                      special_tokens=[EOT])
         texts = [texts] if isinstance(texts, str) else texts
         tok.train_from_iterator((t.splitlines(keepends=True) for t in texts), trainer)  # one list of lines per chunk
         return cls(tok)

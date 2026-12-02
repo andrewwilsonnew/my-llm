@@ -12,6 +12,7 @@ class Config:
     d_model: int = 768        # width of each token's vector (the residual stream); 405B uses 16384
     n_layers: int = 12        # stacked transformer blocks, i.e. depth; 405B has 126
     n_heads: int = 12         # attention heads, each 768/12 = 64 dims; 405B has 128 query heads sharing 8 K/V heads (GQA)
+    n_kv_heads: int | None = None  # key/value heads, shared by groups of query heads (GQA); None = n_heads, plain multi-head
     ffn_mult: float = 8 / 3   # SwiGLU hidden = 8/3 * d_model so its 3 matrices cost the same as a classic 4x MLP's 2; 405B uses 3.25
     dropout: float = 0.0      # fraction of activations zeroed during training to stop memorisation; big pretraining runs use 0
 
@@ -43,24 +44,31 @@ def apply_rope(x, cos, sin):  # x: (B, heads, T, head_dim)
     return torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(-2)
 
 # Causal multi-head self-attention: each token gathers information from itself and earlier tokens.
-# Each head has its own query/key/value projections, so heads can track different relationships.
+# Each head has its own query projection, so heads can track different relationships. With grouped-query attention
+# (n_kv_heads < n_heads) each group of n_heads / n_kv_heads query heads shares one key and value head: fewer K/V
+# weights, and a proportionally smaller KV cache at inference, for little loss in quality.
 class Attention(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.n_heads, self.head_dim = cfg.n_heads, cfg.d_model // cfg.n_heads
-        self.qkv = nn.Linear(cfg.d_model, 3 * cfg.d_model, bias=False)  # W_Q, W_K, W_V in one matmul
-        self.out = nn.Linear(cfg.d_model, cfg.d_model, bias=False)      # W_O
+        self.n_kv_heads = cfg.n_kv_heads or cfg.n_heads
+        assert cfg.n_heads % self.n_kv_heads == 0, "n_heads must be a multiple of n_kv_heads"
+        self.kv_dim = self.n_kv_heads * self.head_dim
+        self.qkv = nn.Linear(cfg.d_model, cfg.d_model + 2 * self.kv_dim, bias=False)  # W_Q, W_K, W_V in one matmul
+        self.out = nn.Linear(cfg.d_model, cfg.d_model, bias=False)                    # W_O
         self.dropout = cfg.dropout
 
     # Split into heads, rotate q/k for position, score every query against every earlier key,
     # take the softmax-weighted mix of values, then merge the heads back into one d_model vector.
     def forward(self, x, cos, sin):
         B, T, C = x.shape
-        q, k, v = self.qkv(x).split(C, dim=-1)
-        q, k, v = (t.view(B, T, self.n_heads, self.head_dim).transpose(1, 2) for t in (q, k, v))
+        q, k, v = self.qkv(x).split([C, self.kv_dim, self.kv_dim], dim=-1)
+        q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k, v = (t.view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2) for t in (k, v))
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         p = self.dropout if self.training else 0.0  # randomly drop attention weights while training only
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=p)  # softmax(QK^T/sqrt(d) + mask) V
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=p,  # softmax(QK^T/sqrt(d) + mask) V
+                                           enable_gqa=self.n_kv_heads != self.n_heads)
         return self.out(y.transpose(1, 2).reshape(B, T, C))
 
 # Per-token MLP, where most of the parameters (and most stored "knowledge") live.
@@ -101,6 +109,11 @@ class GPT(nn.Module):
         self.norm = RMSNorm(cfg.d_model)
         self.head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
         self.head.weight = self.embed.weight  # weight tying
+        # Each block adds its attention and feed-forward outputs to the residual stream, so its variance grows with
+        # depth; GPT-2 shrinks the init of the two layers that write to it by 1/sqrt(2 * n_layers) to compensate.
+        for b in self.blocks:
+            for w in (b.attn.out.weight, b.ffn.w2.weight):
+                nn.init.normal_(w, std=0.02 / math.sqrt(2 * cfg.n_layers))
         cos, sin = rope_tables(cfg.d_model // cfg.n_heads, cfg.seq_len)
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)

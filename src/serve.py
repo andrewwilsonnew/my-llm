@@ -43,6 +43,8 @@ def stream(model, tok, prompt, n, temperature, top_k):
     sent = ""
     for i in range(n):
         idx = model.generate(idx, 1, temperature=temperature, top_k=top_k)
+        if idx[0, -1].item() == tok.eot:  # the model ended the document
+            break
         text = tok.decode(idx[0, len(ids):].tolist())
         if text.endswith("�") and i < n - 1:
             continue

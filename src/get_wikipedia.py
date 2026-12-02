@@ -6,6 +6,7 @@
 import argparse, os, urllib.request
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from tokenizer import EOT
 
 p = argparse.ArgumentParser()
 p.add_argument("percent", type=float, nargs="?", default=1.0)
@@ -40,7 +41,7 @@ with open(name + ".part", "w", encoding="utf-8") as out:
         for a in (a for b in batches(pq.ParquetFile(path), "title", "text") for a in b.to_pylist()):
             if size >= target:
                 break
-            s = f"{a['title']}\n\n{a['text'].strip()}\n\n\n"  # title as a heading; two blank lines between articles
+            s = f"{a['title']}\n\n{a['text'].strip()}\n{EOT}\n"  # title as a heading; EOT on its own line after the body
             out.write(s)
             kept, size = kept + 1, size + len(s)
         if args.delete_shards:
