@@ -3,7 +3,7 @@ from array import array
 from dataclasses import asdict
 import torch
 from model import Config, GPT
-from tokenizer import BPETokenizer, CharTokenizer, from_checkpoint
+from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
 
 p = argparse.ArgumentParser()
 p.add_argument("text")
@@ -43,8 +43,19 @@ spec = f"bpe{vocab}" if vocab else "char"
 cache = f"{os.path.splitext(args.text)[0]}.{spec}.tokens"
 stat = os.stat(args.text)
 source = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "split": 1 - args.val_frac}
+CHUNK = 1 << 22  # 4M chars: big enough for the Rust tokenizer to use every core, small enough to keep memory flat
+EOT_LINE = EOT + "\n"
+# A text of documents ending in EOT lines (get_wikipedia.py's output) holds out every Nth document for validation, so
+# val is a sample of the whole corpus. Holding out the tail instead would make it the last articles in the file,
+# which for Wikipedia are the newest and least typical. Other texts (Shakespeare) hold out the tail.
+with open(args.text) as f:
+    docs = EOT_LINE in f.read(CHUNK)
+every = max(2, round(1 / args.val_frac))
+if docs:
+    source["val_docs"] = every
 if args.bpe_chars and not ckpt:
     source["bpe_chars"] = args.bpe_chars  # a tokenizer trained on a different sample gives different ids
+    source["bpe_sample"] = "spread"
 DTYPES = {"uint16": ("H", torch.uint16), "int32": ("i", torch.int32)}  # array typecode and torch dtype, both native-endian
 
 def load_cache():
@@ -62,37 +73,69 @@ def load_cache():
 
 # The corpus is streamed in chunks rather than read whole: 1% of Wikipedia is 287M chars, which Python stores at
 # 4 bytes/char (one emoji does it), and its token ids as a Python list cost ~36 bytes each.
-CHUNK = 1 << 22  # 4M chars: big enough for the Rust tokenizer to use every core, small enough to keep memory flat
-
 def chunks():
     with open(args.text) as f:
         while chunk := f.read(CHUNK):
             yield chunk + f.readline()  # finish the line, so no line (the BPE encoding unit) is split across chunks
 
-def split_chunks(n):  # (train part, val part) of each chunk, cut at character n
-    pos = 0
-    for c in chunks():
-        cut = min(max(n - pos, 0), len(c))
-        yield c[:cut], c[cut:]
-        pos += len(c)
+# (train part, val part) of each chunk. With documents, every Nth goes to val; a chunk ends at a line boundary, so an
+# EOT line is never split, and a document continuing into the next chunk keeps its side. Otherwise, cut at char n.
+def split_chunks(n):
+    if docs:
+        i = 0
+        for c in chunks():
+            train, val = [], []
+            pieces = c.split(EOT_LINE)
+            for j, piece in enumerate(pieces):
+                ended = j < len(pieces) - 1
+                (val if i % every == every - 1 else train).append(piece + (EOT_LINE if ended else ""))
+                i += ended
+            yield "".join(train), "".join(val)
+    else:
+        pos = 0
+        for c in chunks():
+            cut = min(max(n - pos, 0), len(c))
+            yield c[:cut], c[cut:]
+            pos += len(c)
 
+# Training the BPE on all of Wikipedia takes long and needs RAM for every distinct word, and the merges a 32K vocab
+# learns are settled within a few hundred million chars, so --bpe-chars trains on a sample. It is taken as CHUNK-sized
+# pieces spread evenly through the training text (seeking, not reading it all), not its first N chars: Wikipedia's
+# file order is by article ID, so its start is the oldest, broadest articles and would under-serve the rest (sports
+# seasons, species, places, names). With documents the sample can include a val article; that only shapes the
+# tokenizer, not the model.
+def bpe_sample(n):
+    k = math.ceil(args.bpe_chars / CHUNK)
+    span = stat.st_size if docs else int(stat.st_size * n / max(total, 1))  # bytes of the training part, roughly
+    if k * CHUNK >= span:  # the sample would be (nearly) the whole training text anyway
+        yield from (t for t, _ in split_chunks(n) if t)
+        return
+    with open(args.text, "rb") as f:
+        for i in range(k):
+            f.seek(i * span // k)
+            piece = f.read(CHUNK).decode("utf-8", errors="ignore")
+            yield piece[piece.find("\n") + 1:piece.rfind("\n") + 1]  # whole lines only
+
+total = 0
 def build_cache():
-    total, chars = 0, set()
-    for c in chunks():  # first pass: length for the split point, plus the alphabet for a char tokenizer
-        total += len(c)
-        if not ckpt and not args.bpe:
-            chars.update(c)
-    # Hold out the end to measure generalisation, not memorisation. 10% suits Shakespeare; on all of Wikipedia 0.5%
+    global total
+    chars = set()
+    if not docs or (not ckpt and not args.bpe):
+        for c in chunks():  # first pass: length for the tail split point, and/or the alphabet for a char tokenizer
+            total += len(c)
+            if not ckpt and not args.bpe:
+                chars.update(c)
+    # Hold out a fraction to measure generalisation, not memorisation. 10% suits Shakespeare; on all of Wikipedia 0.5%
     # is still ~33M tokens, far more than an eval reads, and the other 9.5% goes to training.
     n = int(source["split"] * total)
-    # A new tokenizer only sees the training text. Training the BPE on all of Wikipedia takes long and needs RAM for
-    # every distinct word; the merges a 32K vocab learns are settled well within the first few hundred million chars.
-    tok = ckpt_tok or (BPETokenizer.train((t for t, _ in split_chunks(min(n, args.bpe_chars or n)) if t), args.bpe)
+    # A new tokenizer sees only training text (or a spread sample of it).
+    tok = ckpt_tok or (BPETokenizer.train(bpe_sample(n) if args.bpe_chars else (t for t, _ in split_chunks(n) if t),
+                                          args.bpe)
                        if args.bpe else CharTokenizer(sorted(chars)))
     dtype = "uint16" if tok.vocab_size <= 1 << 16 else "int32"
     encode = lambda text: array(DTYPES[dtype][0], tok.encode(text))
     n_train, val_parts, val_chars = 0, [], 0
-    with open(cache + ".bin.part", "wb") as f:  # train ids go straight to disk; the val 10% waits to be written after them
+    with open(cache + ".bin.part", "wb") as f:  # train ids go straight to disk; the val ids wait to be written after them
         for t, v in split_chunks(n):
             if t:
                 ids = encode(t)

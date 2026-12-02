@@ -11,7 +11,9 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
 | `src/sample.py` | Generate text from a checkpoint |
-| `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, with streamed output |
+| `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
+| `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
+| `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 
@@ -52,8 +54,12 @@ Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forw
 
 All of English Wikipedia is ~28.7B chars, roughly 6.7B tokens with a 32K BPE, which suits a GPT-2-small-sized model
 (110M params with this vocab) more than the default 23M one. `get_wikipedia.py` ends each article with an
-`<|endoftext|>` token, so the model learns where articles end; `serve.py` stops generating when it produces one. Build
-the text and token cache on a cheap CPU machine, then train on a GPU:
+`<|endoftext|>` token, so the model learns where articles end; `serve.py` stops generating when it produces one.
+It also strips each article's back matter: the source dataset removes citations and reference lists but keeps the
+empty headings around them ("References", "External links"), external-link titles and category tags ("1923 births",
+"Living people"). Over 90% of articles end that way, ~5% of the text; left in, the model learns to write that block
+before every end-of-article. Ambiguous sections ("Bibliography", "Literature") and list-only articles are kept.
+Build the text and token cache on a cheap CPU machine, then train on a GPU:
 
 ```sh
 python get_wikipedia.py 100 --delete-shards       # -> wikipedia_100pct.txt (~29GB); downloads ~17GB of shards one by one
@@ -62,23 +68,57 @@ python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --v
     --d-model 768 --layers 12 --heads 12 --kv-heads 4 --seq-len 1024 --lr 6e-4 --batch 16 --accum 32 --out wiki_full.pt
 ```
 
-- `--bpe-chars` trains the tokenizer on only the first 500M chars; the merges are settled long before 29GB, and
-  training on all of it is slow and needs RAM for every distinct word. Pass the same `--bpe-chars` and `--val-frac`
-  on every run, since both are part of the cache key.
+- `--bpe-chars` trains the tokenizer on a 500M-char sample, taken as 4M-char pieces spread evenly through the file;
+  the merges are settled long before 29GB, and training on all of it is slow and needs RAM for every distinct word.
+  The file is in article-ID order, so its first 500M chars would be the oldest, broadest articles: on the 1% file a
+  spread sample compressed held-out articles ~1% better (3.60 vs 3.56 chars/token). Pass the same `--bpe-chars` and
+  `--val-frac` on every run, since both are part of the cache key.
 - `--seq-len 1024 --batch 16 --accum 32` gives 524K tokens per step, so 13,000 steps is about one pass. The run
   prints tokens per step and passes over the data at startup. If the GPU runs out of memory, halve `--batch` and
   double `--accum`; the result is the same.
-- `--val-frac 0.005` holds out ~33M tokens, plenty for evaluation, instead of the default 10% (~670M).
+- `--val-frac 0.005` holds out ~33M tokens, plenty for evaluation, instead of the default 10% (~670M). In a text of
+  `<|endoftext|>`-delimited documents, it holds out every 200th document rather than the end of the file, so val is a
+  sample of the whole corpus, not its newest articles. Other texts (Shakespeare) still hold out the tail.
 - `--kv-heads 4` shares each key/value head among 3 query heads: ~9.4M fewer of the 110M params, and a 3x smaller
   KV cache when generating.
 - Keep the text, token cache and checkpoints on a network volume, so they outlive the pod. If the pod dies, resume
   with `--resume wiki_full.last.pt` and the same flags.
+
+## Chat fine-tuning
+
+A base model continues text; it doesn't answer. `finetune.py` turns a BPE checkpoint into a chat model by training on
+conversations, with the loss only on the assistant's replies, so it learns the turn-taking format, to answer rather
+than carry on the user's text, and to end its reply. It changes how the model talks, not what it knows: a small
+model's facts stay as unreliable as they were.
+
+```sh
+python get_chat_data.py                     # -> chat_train.jsonl (~460K conversations), chat_val.jsonl; ~970MB download
+python finetune.py wiki_full.pt --out chat.pt
+python serve.py chat.pt                     # the page shows a chat view for chat checkpoints
+```
+
+- The template adds `<|system|>`, `<|user|>` and `<|assistant|>` as special tokens (and `<|endoftext|>` if the base
+  tokenizer predates it), growing the tied embedding by those rows, so any BPE checkpoint can be fine-tuned. Each
+  message is `<role>\n<content>`; an assistant reply ends with `<|endoftext|>`, where generation stops.
+- Conversations longer than the context window are cut at a turn boundary, keeping whole turns up to the last reply
+  that fits. With a 256-token context most smol-smoltalk conversations don't fit (median ~900 tokens), so fine-tune a
+  `--seq-len 1024` model.
+- Defaults: 1 epoch, LR 1e-4 (a tenth of pretraining's), batch 16, val on 1,000 held-out conversations, best-val
+  checkpoint kept. `--max-convs N` runs a quick trial; `--batch`, `--accum`, `--bf16` and `--compile` work as in
+  `train.py`. Any JSONL of `{"messages": [{"role", "content"}, ...]}` lines works as `--data` / `--val`.
+- Only positions with a target go through the output layer (`sparse_targets`), which roughly halves memory with a 32K
+  vocab, since most positions in chat data are prompt or padding.
+
+A trial on this Mac: the 23M 1%-Wikipedia model, fine-tuned for 2 epochs on 6,450 conversations that fit 256 tokens,
+went from 5.94 to 4.43 val loss on assistant replies in 4 minutes. It learned the format (replies open "Hello!" or
+"Here's…" and end on their own) but not much sense, as expected from that base.
 
 ## Web UI
 
 `python serve.py` (from `src/`) serves a page for sampling from trained checkpoints at http://127.0.0.1:8000. It uses
 only the standard library on top of torch. Pick a checkpoint (its tokenizer, size, step and val loss are shown), type
 a prompt, set tokens, temperature and top-k, and the text streams in as it is generated; Stop cancels mid-run.
+A chat checkpoint from `finetune.py` gets a Chat view (with an optional system prompt) as well as Complete.
 
 ```sh
 python serve.py                         # every *.pt in src/
