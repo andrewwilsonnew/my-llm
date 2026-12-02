@@ -6,16 +6,8 @@ from chat import ROLES, encode_chat, role_ids
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
-p = argparse.ArgumentParser()
-p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in this directory)")
-p.add_argument("--host", default="127.0.0.1")
-p.add_argument("--port", type=int, default=8000)
-args = p.parse_args()
-
 HERE = os.path.dirname(os.path.abspath(__file__))
-CKPTS = {os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(os.path.join(HERE, "*.pt"))))}
-if not CKPTS:
-    raise SystemExit("no checkpoints found; train one with train.py or pass paths")
+CKPTS = {}  # name -> path, filled from the command line in main()
 device = pick_device()
 lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
 loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
@@ -121,5 +113,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/api/info"):
             super().log_message(fmt, *a)
 
-print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}")
-ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in this directory)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    args = p.parse_args()
+    CKPTS.update({os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(os.path.join(HERE, "*.pt"))))})
+    if not CKPTS:
+        raise SystemExit("no checkpoints found; train one with train.py or pass paths")
+    print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)
+    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+
+if __name__ == "__main__":  # importable without starting a server, so tests can call stream() directly
+    main()

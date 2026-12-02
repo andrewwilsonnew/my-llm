@@ -9,13 +9,6 @@ CONVO = [{"role": "system", "content": "Be brief."}, {"role": "user", "content":
          {"role": "assistant", "content": "4."}, {"role": "user", "content": "And 3+3?"},
          {"role": "assistant", "content": "6."}]
 
-@pytest.fixture
-def chat_tok(bpe):
-    import copy
-    tok = copy.deepcopy(bpe)
-    tok.add_special([EOT, *ROLES.values()])
-    return tok
-
 def decode(tok, ids):
     return tok.tok.decode(ids, skip_special_tokens=False)
 

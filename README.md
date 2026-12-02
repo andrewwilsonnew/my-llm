@@ -11,7 +11,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
 | `src/wikiclean.py` | Strips Wikipedia back matter (empty reference headings, category tags) from articles |
-| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~7s |
+| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~11s |
 | `src/common.py` | Shared helpers: device, checkpoint loading, AdamW + LR schedule, bf16/compile, a training step, safe saves and downloads |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
@@ -161,6 +161,8 @@ models and synthetic text, with no downloads or checkpoints:
 - the window sampler covers each window once per pass and resumes in order
 - back-matter stripping keeps real content (bibliographies, list-only articles)
 - `train.py` holds out every Nth document for val, and resumes from `.last.pt` and from old-format checkpoints
+- the web server: every endpoint over HTTP with tiny base and chat checkpoints, bad requests rejected, and its
+  streaming stops at end-of-text or a new user turn and never sends half a multi-byte character
 
 ## Results
 

@@ -1,9 +1,10 @@
-import os, subprocess, sys
+import copy, os, subprocess, sys
 from pathlib import Path
 import pytest
 import torch
 from model import Config, GPT
-from tokenizer import BPETokenizer
+from chat import ROLES
+from tokenizer import EOT, BPETokenizer
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -25,6 +26,12 @@ def tiny_text():
 @pytest.fixture(scope="session")
 def bpe(tiny_text):
     return BPETokenizer.train(tiny_text, 300)
+
+@pytest.fixture
+def chat_tok(bpe):  # the tiny BPE plus the chat role tokens
+    tok = copy.deepcopy(bpe)
+    tok.add_special([EOT, *ROLES.values()])
+    return tok
 
 # Runs one of the project's scripts as the user would, in a temporary directory, and returns its output. Fails the
 # test with the output if the script exits non-zero.
