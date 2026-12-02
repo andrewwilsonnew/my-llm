@@ -1,32 +1,49 @@
-# Builds wikipedia_1pct.txt: the first ~1% (by characters) of English Wikipedia, from the cleaned plain-text
-# Hugging Face dataset wikimedia/wikipedia (20231101.en, 41 parquet shards, ~6.4M articles, markup already stripped).
-# Usage: python get_wikipedia.py [percent]
-import os, sys, urllib.request
+# Builds wikipedia_<percent>pct.txt: the first <percent>% (by characters) of English Wikipedia, from the cleaned
+# plain-text Hugging Face dataset wikimedia/wikipedia (20231101.en, 41 parquet shards, ~6.4M articles, markup stripped).
+# Shards are downloaded only as far as the target needs: 1% fits in the first, 100% takes all 41 (~17GB of parquet,
+# ~29GB of text out). --delete-shards removes each shard once it has been read, to save disk on a pod.
+# Usage: python get_wikipedia.py [percent] [--delete-shards]
+import argparse, os, urllib.request
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+p = argparse.ArgumentParser()
+p.add_argument("percent", type=float, nargs="?", default=1.0)
+p.add_argument("--delete-shards", action="store_true", help="delete each parquet shard after reading it")
+args = p.parse_args()
+
 SHARDS = 41
-URL = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en/train-00000-of-00041.parquet"
-SHARD = "wikipedia-00000.parquet"  # ~420MB; one shard is ~2.4% of the articles, enough for anything up to ~2%
-percent = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0
+URL = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en/train-{:05d}-of-00041.parquet"
 
-if not os.path.exists(SHARD):
-    print(f"downloading {URL}")
-    urllib.request.urlretrieve(URL, SHARD + ".part")
-    os.rename(SHARD + ".part", SHARD)  # only a complete download gets the real name
+def shard(i):  # ~420MB each; one shard is ~2.4% of the articles
+    path = f"wikipedia-{i:05d}.parquet"
+    if not os.path.exists(path):
+        print(f"downloading shard {i + 1}/{SHARDS}")
+        urllib.request.urlretrieve(URL.format(i), path + ".part")
+        os.rename(path + ".part", path)  # only a complete download gets the real name
+    return path
 
-shard = pq.ParquetFile(SHARD)
-batches = lambda *cols: shard.iter_batches(1000, columns=list(cols))  # 1,000 articles at a time, never the whole shard
-# Estimate the whole of Wikipedia as 41 copies of this shard, then keep articles until we hit the target size.
+batches = lambda f, *cols: f.iter_batches(1000, columns=list(cols))  # 1,000 articles at a time, never a whole shard
+# Estimate the whole of Wikipedia as 41 copies of the first shard, then keep articles until we hit the target size.
 # Lengths are summed in Arrow (code points, same as Python len) so no Python strings are built for this pass.
-target = int(sum(pc.sum(pc.utf8_length(b.column("text"))).as_py() for b in batches("text")) * SHARDS * percent / 100)
-name = f"wikipedia_{percent:g}pct.txt"
-kept = size = 0
-with open(name, "w", encoding="utf-8") as out:
-    for a in (a for b in batches("title", "text") for a in b.to_pylist()):
+# 100% skips the estimate and takes every article.
+first = pq.ParquetFile(shard(0))
+target = (float("inf") if args.percent >= 100 else
+          int(sum(pc.sum(pc.utf8_length(b.column("text"))).as_py() for b in batches(first, "text")) * SHARDS * args.percent / 100))
+name = f"wikipedia_{args.percent:g}pct.txt"
+kept = size = used = 0
+with open(name + ".part", "w", encoding="utf-8") as out:
+    for i in range(SHARDS):
         if size >= target:
             break
-        s = f"{a['title']}\n\n{a['text'].strip()}\n\n\n"  # title as a heading; two blank lines between articles
-        out.write(s)
-        kept, size = kept + 1, size + len(s)
-print(f"{name}: {kept:,} of {shard.metadata.num_rows:,} articles, {size:,} chars")
+        path, used = shard(i), used + 1
+        for a in (a for b in batches(pq.ParquetFile(path), "title", "text") for a in b.to_pylist()):
+            if size >= target:
+                break
+            s = f"{a['title']}\n\n{a['text'].strip()}\n\n\n"  # title as a heading; two blank lines between articles
+            out.write(s)
+            kept, size = kept + 1, size + len(s)
+        if args.delete_shards:
+            os.remove(path)
+os.rename(name + ".part", name)  # a killed run leaves only the .part file
+print(f"{name}: {kept:,} articles from {used} shard(s), {size:,} chars")

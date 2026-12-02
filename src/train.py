@@ -16,6 +16,14 @@ p.add_argument("--layers", type=int, default=6)
 p.add_argument("--heads", type=int, default=6)  # keep d_model / heads = 64, the usual head size
 p.add_argument("--lr", type=float, default=1e-3)  # bigger models want a lower peak LR, e.g. 6e-4 at ~50M+ params
 p.add_argument("--dropout", type=float, default=0.2)  # 0 when the data is seen less than once (e.g. Wikipedia): nothing to memorise
+p.add_argument("--batch", type=int, default=32, help="sequences per forward pass; lower it if the GPU runs out of memory")
+p.add_argument("--accum", type=int, default=1, help="forward passes per optimizer step (gradient accumulation)")
+# A step sees batch x accum x 256 tokens. The default 8K tokens suits Shakespeare; for all of Wikipedia (~6.7B tokens)
+# aim for ~0.5M, as GPT-2 did, e.g. --batch 64 --accum 32, so one pass is ~13K steps rather than ~820K.
+p.add_argument("--bf16", action=argparse.BooleanOptionalAction, help="bfloat16 autocast (default: on with CUDA)")
+p.add_argument("--compile", action=argparse.BooleanOptionalAction, help="torch.compile the model (default: on with CUDA)")
+p.add_argument("--tokenize-only", action="store_true", help="build the token cache and exit, e.g. on a cheap CPU machine")
+p.add_argument("--bpe-chars", type=int, metavar="N", help="train the BPE on only the first N chars of the training text")
 args = p.parse_args()
 
 ckpt = torch.load(args.resume) if args.resume else None
@@ -30,6 +38,8 @@ spec = f"bpe{vocab}" if vocab else "char"
 cache = f"{os.path.splitext(args.text)[0]}.{spec}.tokens"
 stat = os.stat(args.text)
 source = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "split": 0.9}
+if args.bpe_chars and not ckpt:
+    source["bpe_chars"] = args.bpe_chars  # a tokenizer trained on a different sample gives different ids
 DTYPES = {"uint16": ("H", torch.uint16), "int32": ("i", torch.int32)}  # array typecode and torch dtype, both native-endian
 
 def load_cache():
@@ -68,9 +78,10 @@ def build_cache():
         if not ckpt and not args.bpe:
             chars.update(c)
     n = int(0.9 * total)  # hold out the last 10% to measure generalisation, not memorisation
-    # A new tokenizer only sees the training text.
-    tok = ckpt_tok or (BPETokenizer.train((t for t, _ in split_chunks(n) if t), args.bpe) if args.bpe
-                       else CharTokenizer(sorted(chars)))
+    # A new tokenizer only sees the training text. Training the BPE on all of Wikipedia takes long and needs RAM for
+    # every distinct word; the merges a 32K vocab learns are settled well within the first few hundred million chars.
+    tok = ckpt_tok or (BPETokenizer.train((t for t, _ in split_chunks(min(n, args.bpe_chars or n)) if t), args.bpe)
+                       if args.bpe else CharTokenizer(sorted(chars)))
     dtype = "uint16" if tok.vocab_size <= 1 << 16 else "int32"
     encode = lambda text: array(DTYPES[dtype][0], tok.encode(text))
     n_train, val_parts, val_chars = 0, [], 0
@@ -101,6 +112,8 @@ data = torch.from_file(cache + ".bin", shared=False, size=n_train + n_val, dtype
 train_data, val_data = data[:n_train], data[n_train:]
 chars_per_token = meta["val_chars"] / n_val
 print(f"vocab {tok.vocab_size}, {chars_per_token:.2f} chars/token, {n_train} train tokens")
+if args.tokenize_only:
+    raise SystemExit
 
 cfg = Config(**ckpt["cfg"]) if ckpt else Config(vocab_size=tok.vocab_size, seq_len=256,
                                                  d_model=args.d_model, n_layers=args.layers, n_heads=args.heads, dropout=args.dropout)
@@ -109,7 +122,9 @@ device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is
 model = GPT(cfg).to(device)
 print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M params on {device}")
 
-steps, warmup, batch = args.steps, 200, 32
+steps, warmup, batch, accum = args.steps, 200, args.batch, args.accum
+step_tokens = batch * accum * cfg.seq_len
+print(f"{step_tokens:,} tokens/step, {steps:,} steps = {steps * step_tokens / n_train:.2f} passes over the train set")
 opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1)
 lr_at = lambda s: min(1, (s + 1) / warmup) * (0.1 + 0.45 * (1 + math.cos(math.pi * s / steps)))
 sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
@@ -122,6 +137,14 @@ if ckpt:
     start, best_val = ckpt["step"] + 1, ckpt["val"]
     print(f"resumed from {args.resume} at step {start}, best val {best_val:.3f}")
 
+# bf16 autocast runs the matmuls at tensor-core speed with half the activation memory; unlike fp16 it keeps fp32's
+# exponent range, so no loss scaling is needed. torch.compile fuses the elementwise ops (RoPE, RMSNorm, SwiGLU) into
+# fewer kernels. Both are worth ~2-3x on a CUDA GPU; on MPS and CPU they are off unless asked for.
+bf16 = device == "cuda" and torch.cuda.is_bf16_supported() if args.bf16 is None else args.bf16
+autocast = lambda: torch.autocast(device, dtype=torch.bfloat16, enabled=bf16)
+fwd = torch.compile(model) if (device == "cuda" if args.compile is None else args.compile) else model  # same weights;
+print(f"bf16 {bf16}, compiled {fwd is not model}")  # checkpoints save `model`, whose keys lack compile's _orig_mod. prefix
+
 def get_batch(split):
     d = train_data if split == "train" else val_data
     ix = torch.randint(len(d) - cfg.seq_len - 1, (batch,))
@@ -132,7 +155,8 @@ def get_batch(split):
 @torch.no_grad()
 def val_loss(iters=20):  # average over several batches so the number isn't single-batch noise
     model.eval()
-    loss = sum(model(*get_batch("val"))[1].item() for _ in range(iters)) / iters
+    with autocast():
+        loss = sum(fwd(*get_batch("val"))[1].item() for _ in range(iters)) / iters
     model.train()
     return loss
 
@@ -141,9 +165,13 @@ def val_loss(iters=20):  # average over several batches so the number isn't sing
 bits_per_char = lambda loss: loss / chars_per_token / math.log(2)
 
 for step in range(start, steps):
-    _, loss = model(*get_batch("train"))
     opt.zero_grad(set_to_none=True)
-    loss.backward()
+    loss = 0.0
+    for _ in range(accum):  # gradients add up across backward calls, so each micro-batch's loss is scaled by 1/accum
+        with autocast():
+            micro = fwd(*get_batch("train"))[1] / accum
+        micro.backward()
+        loss += micro.detach()
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     opt.step()
     sched.step()

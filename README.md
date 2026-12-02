@@ -13,7 +13,7 @@ input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, with streamed output |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
-| `src/get_wikipedia.py` | Builds a ~1% English Wikipedia text file from `wikimedia/wikipedia` |
+| `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 
 `src/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `src/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain.
@@ -38,6 +38,29 @@ with the same tokenizer memory-map the `.bin` instead of re-tokenizing: for 1% o
 ~22s, most of which is training the BPE. Editing the text rebuilds the cache; delete the files to force it.
 
 Model size flags: `--d-model`, `--layers`, `--heads`, `--lr`, `--dropout`. `--resume ckpt.pt` continues a run.
+Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forward passes per optimizer step, default 1),
+`--bf16` and `--compile` (both on by default with CUDA, off otherwise; `--no-bf16` / `--no-compile` turn them off).
+
+## Training on all of Wikipedia
+
+All of English Wikipedia is ~28.7B chars, roughly 6.7B tokens with a 32K BPE, which suits a GPT-2-small-sized model
+(124M params) more than the default 23M one. Build the text and token cache on a cheap CPU machine, then train on a GPU:
+
+```sh
+python get_wikipedia.py 100 --delete-shards       # -> wikipedia_100pct.txt (~29GB); downloads ~17GB of shards one by one
+python train.py wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --tokenize-only   # ~13GB token cache, then exits
+python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --dropout 0 \
+    --d-model 768 --layers 12 --heads 12 --lr 6e-4 --batch 64 --accum 32 --out wiki_full.pt
+```
+
+- `--bpe-chars` trains the tokenizer on only the first 500M chars; the merges are settled long before 29GB, and
+  training on all of it is slow and needs RAM for every distinct word. Pass the same value on every run, since it is
+  part of the cache key.
+- `--batch 64 --accum 32` gives 64 x 32 x 256 = 524K tokens per step, so 13,000 steps is about one pass. The run
+  prints tokens per step and passes over the data at startup. If the GPU runs out of memory, halve `--batch` and
+  double `--accum`; the result is the same.
+- The 10% validation split is held out of training; on Wikipedia that is ~670M tokens, far more than evaluation needs.
+- Keep the text, token cache and checkpoints on a network volume, so they outlive the pod.
 
 ## Web UI
 

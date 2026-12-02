@@ -23,8 +23,9 @@ class RMSNorm(nn.Module):
         self.eps = eps  # stops division by zero for an all-zero vector
         self.weight = nn.Parameter(torch.ones(d))
 
-    def forward(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+    def forward(self, x):  # in fp32 even under bf16 autocast: a mean of squares in bf16 loses too much precision
+        x32 = x.float()
+        return (x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + self.eps)).type_as(x) * self.weight
 
 # Precomputes the rotation angle for every (position, dim pair) used by RoPE.
 # Pair i rotates at frequency base^(-2i/head_dim): early pairs spin fast (fine position), late pairs slowly (coarse).
