@@ -1,5 +1,7 @@
 # my-llm
 
+[![tests](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
+
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
 SwiGLU feed-forward, causal attention via `scaled_dot_product_attention` with optional grouped-query attention, and
@@ -146,6 +148,8 @@ python serve.py bpe.pt wiki.pt --port 9000
 ```sh
 python -m pytest        # from the repo root; pytest.ini puts src/ on the path
 ```
+
+GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch).
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
 models and synthetic text, with no downloads or checkpoints:
