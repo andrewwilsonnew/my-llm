@@ -11,6 +11,7 @@ input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
 | `src/sample.py` | Generate text from a checkpoint |
+| `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, with streamed output |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a ~1% English Wikipedia text file from `wikimedia/wikipedia` |
 
@@ -25,6 +26,7 @@ cd src
 python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
 python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
 python sample.py bpe.pt --prompt "ROMEO:" --tokens 300
+python serve.py                                                    # web UI at http://127.0.0.1:8000 for every *.pt in src/
 python get_wikipedia.py 1                                          # -> wikipedia_1pct.txt (downloads a 420MB shard)
 python train.py wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out wiki.pt
 ```
@@ -36,6 +38,22 @@ with the same tokenizer memory-map the `.bin` instead of re-tokenizing: for 1% o
 ~22s, most of which is training the BPE. Editing the text rebuilds the cache; delete the files to force it.
 
 Model size flags: `--d-model`, `--layers`, `--heads`, `--lr`, `--dropout`. `--resume ckpt.pt` continues a run.
+
+## Web UI
+
+`python serve.py` (from `src/`) serves a page for sampling from trained checkpoints at http://127.0.0.1:8000. It uses
+only the standard library on top of torch. Pick a checkpoint (its tokenizer, size, step and val loss are shown), type
+a prompt, set tokens, temperature and top-k, and the text streams in as it is generated; Stop cancels mid-run.
+
+```sh
+python serve.py                         # every *.pt in src/
+python serve.py bpe.pt wiki.pt --port 9000
+```
+
+- One generation runs at a time and one checkpoint is kept loaded; switching reloads it from disk.
+- There is no KV cache, so each token reruns the model over the context, as in `sample.py`.
+- A char model drops prompt characters it never saw in training instead of failing.
+- It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
 
 ## Results
 

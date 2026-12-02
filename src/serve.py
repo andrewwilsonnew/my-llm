@@ -1,0 +1,110 @@
+import argparse, glob, json, os, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import torch
+from model import Config, GPT
+from tokenizer import from_checkpoint
+
+# A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
+# with generated text streamed back to the browser token by token as a chunked plain-text response.
+p = argparse.ArgumentParser()
+p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in this directory)")
+p.add_argument("--host", default="127.0.0.1")
+p.add_argument("--port", type=int, default=8000)
+args = p.parse_args()
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CKPTS = {os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(os.path.join(HERE, "*.pt"))))}
+if not CKPTS:
+    raise SystemExit("no checkpoints found; train one with train.py or pass paths")
+device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
+loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
+
+def load(name):
+    if name not in loaded:
+        loaded.clear()
+        ckpt = torch.load(CKPTS[name], map_location="cpu")
+        model = GPT(Config(**ckpt["cfg"]))
+        model.load_state_dict(ckpt["model"])
+        tok = from_checkpoint(ckpt)
+        info = {"step": ckpt["step"], "val": ckpt["val"], "tokenizer": ckpt.get("tokenizer", {"kind": "char"})["kind"],
+                "vocab": tok.vocab_size, "params": sum(p.numel() for p in model.parameters()), **ckpt["cfg"]}
+        loaded[name] = (model.to(device).eval(), tok, info)
+    return loaded[name]
+
+# Yields the new text as it is generated. Decodes the whole continuation each step and emits what was added,
+# because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
+# which is held back until the next token completes it.
+def stream(model, tok, prompt, n, temperature, top_k):
+    if hasattr(tok, "stoi"):  # the char tokenizer can't encode characters it never saw in training
+        prompt = "".join(c for c in prompt if c in tok.stoi)
+    ids = tok.encode(prompt) or tok.encode("\n")
+    idx = torch.tensor([ids], device=device)
+    sent = ""
+    for i in range(n):
+        idx = model.generate(idx, 1, temperature=temperature, top_k=top_k)
+        text = tok.decode(idx[0, len(ids):].tolist())
+        if text.endswith("�") and i < n - 1:
+            continue
+        if len(text) > len(sent):
+            yield text[len(sent):]
+            sent = text
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, body, kind="application/json"):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/":
+            self.send(200, open(os.path.join(HERE, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
+        elif self.path == "/api/checkpoints":
+            self.send(200, {"checkpoints": list(CKPTS), "device": device})
+        elif self.path.startswith("/api/info/"):
+            name = self.path[len("/api/info/"):]
+            if name not in CKPTS:
+                return self.send(404, {"error": "unknown checkpoint"})
+            with lock:
+                self.send(200, load(name)[2])
+        else:
+            self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/api/generate":
+            return self.send(404, {"error": "not found"})
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            name, prompt = req["checkpoint"], str(req.get("prompt", ""))
+            n = max(1, min(int(req.get("tokens", 300)), 2000))
+            temperature = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))  # 0 would divide by zero
+            top_k = max(1, int(req.get("top_k", 50)))
+        except (ValueError, KeyError, TypeError):
+            return self.send(400, {"error": "bad request"})
+        if name not in CKPTS:
+            return self.send(404, {"error": "unknown checkpoint"})
+        with lock:
+            model, tok, _ = load(name)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                for piece in stream(model, tok, prompt, n, temperature, top_k):
+                    data = piece.encode()
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the browser pressed Stop; free the lock for the next request
+
+    def log_message(self, fmt, *a):
+        if not self.path.startswith("/api/info"):
+            super().log_message(fmt, *a)
+
+print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}")
+ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

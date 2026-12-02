@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>my-llm</title>
+<style>
+  :root { --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deddd8; --accent: #2f5fd0; --gen: #1d1d1b; --card: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --fg: #e9e8e4; --muted: #9a9993; --line: #33322f; --accent: #7fa2ff; --card: #1e1e1c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; margin-bottom: 16px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  select, input, textarea, button { font: inherit; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  input[type=number] { width: 90px; }
+  textarea { width: 100%; min-height: 90px; resize: vertical; font-family: ui-monospace, monospace; font-size: 14px; }
+  button { background: var(--accent); color: #fff; border: none; padding: 8px 18px; cursor: pointer; font-weight: 600; }
+  button.stop { background: #b8432f; }
+  button:disabled { opacity: .5; cursor: default; }
+  #info { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #out { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 14px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-height: 240px; margin-top: 16px; }
+  #out .prompt { color: var(--muted); }
+  #status { font-size: 12px; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>my-llm</h1>
+  <p class="sub">Sample from a checkpoint trained with <code>train.py</code>. Text streams in as it is generated.</p>
+
+  <div class="row">
+    <label>Checkpoint <select id="ckpt"></select></label>
+    <span id="info"></span>
+  </div>
+  <label>Prompt <textarea id="prompt">ROMEO:</textarea></label>
+  <div class="row" style="margin-top:12px">
+    <label>Tokens <input id="tokens" type="number" min="1" max="2000" value="300"></label>
+    <label>Temperature <input id="temperature" type="number" min="0.05" max="2" step="0.05" value="0.8"></label>
+    <label>Top-k <input id="topk" type="number" min="1" value="50"></label>
+    <button id="go">Generate</button>
+  </div>
+  <div id="out"></div>
+  <div id="status"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let controller = null;
+
+async function init() {
+  const r = await fetch("/api/checkpoints").then(r => r.json());
+  $("ckpt").innerHTML = r.checkpoints.map(c => `<option>${c}</option>`).join("");
+  $("status").textContent = `device: ${r.device}`;
+  showInfo();
+}
+
+async function showInfo() {
+  $("info").textContent = "loading…";
+  const i = await fetch("/api/info/" + encodeURIComponent($("ckpt").value)).then(r => r.json());
+  const m = (i.params / 1e6).toFixed(1);
+  $("info").textContent = `${i.tokenizer} vocab ${i.vocab} · ${m}M params · d${i.d_model} × ${i.n_layers} layers · ` +
+    `context ${i.seq_len} · step ${i.step} · val loss ${i.val.toFixed(3)}`;
+}
+
+async function generate() {
+  if (controller) { controller.abort(); return; }
+  controller = new AbortController();
+  $("go").textContent = "Stop"; $("go").classList.add("stop");
+  const out = $("out"), prompt = $("prompt").value;
+  out.innerHTML = "";
+  const p = document.createElement("span"); p.className = "prompt"; p.textContent = prompt; out.append(p);
+  const gen = document.createTextNode(""); out.append(gen);
+  const t0 = performance.now(); let chars = 0;
+  try {
+    const r = await fetch("/api/generate", {
+      method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({checkpoint: $("ckpt").value, prompt, tokens: +$("tokens").value,
+                            temperature: +$("temperature").value, top_k: +$("topk").value}),
+    });
+    if (!r.ok) throw new Error((await r.json()).error);
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      gen.data += value; chars += value.length;
+      $("status").textContent = `${chars} chars · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") $("status").textContent = "error: " + e.message;
+  } finally {
+    controller = null;
+    $("go").textContent = "Generate"; $("go").classList.remove("stop");
+  }
+}
+
+$("ckpt").onchange = showInfo;
+$("go").onclick = generate;
+$("prompt").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate(); };
+init();
+</script>
+</body>
+</html>
