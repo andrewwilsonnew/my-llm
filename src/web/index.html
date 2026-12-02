@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>my-llm</title>
 <style>
-  :root { --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deddd8; --accent: #2f5fd0; --gen: #1d1d1b; --card: #fff; }
+  :root { --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deddd8; --accent: #2f5fd0; --card: #fff; --user: #eef2fb; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #161615; --fg: #e9e8e4; --muted: #9a9993; --line: #33322f; --accent: #7fa2ff; --card: #1e1e1c; }
+    :root { --bg: #161615; --fg: #e9e8e4; --muted: #9a9993; --line: #33322f; --accent: #7fa2ff; --card: #1e1e1c; --user: #232a3a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
@@ -22,86 +22,155 @@
   textarea { width: 100%; min-height: 90px; resize: vertical; font-family: ui-monospace, monospace; font-size: 14px; }
   button { background: var(--accent); color: #fff; border: none; padding: 8px 18px; cursor: pointer; font-weight: 600; }
   button.stop { background: #b8432f; }
-  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: none; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
   #info { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+  .tabs button { background: none; color: var(--muted); border: 1px solid var(--line); font-weight: 500; padding: 4px 14px; }
+  .tabs button.on { color: var(--fg); border-color: var(--fg); }
   #out { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 14px; background: var(--card);
     border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-height: 240px; margin-top: 16px; }
   #out .prompt { color: var(--muted); }
+  #log { display: flex; flex-direction: column; gap: 10px; min-height: 200px; margin-bottom: 12px; }
+  .msg { white-space: pre-wrap; padding: 10px 14px; border-radius: 10px; max-width: 85%; }
+  .msg.user { align-self: flex-end; background: var(--user); }
+  .msg.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
+  .empty { color: var(--muted); font-size: 13px; align-self: center; margin-top: 80px; }
+  #msg { min-height: 60px; font-family: inherit; font-size: 15px; }
   #status { font-size: 12px; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>my-llm</h1>
-  <p class="sub">Sample from a checkpoint trained with <code>train.py</code>. Text streams in as it is generated.</p>
+  <p class="sub">Sample from a checkpoint trained with <code>train.py</code>, or chat with one fine-tuned by
+    <code>finetune.py</code>. Text streams in as it is generated.</p>
 
   <div class="row">
     <label>Checkpoint <select id="ckpt"></select></label>
     <span id="info"></span>
   </div>
-  <label>Prompt <textarea id="prompt">ROMEO:</textarea></label>
-  <div class="row" style="margin-top:12px">
-    <label>Tokens <input id="tokens" type="number" min="1" max="2000" value="300"></label>
+  <div class="row">
+    <label>Max tokens <input id="tokens" type="number" min="1" max="2000" value="300"></label>
     <label>Temperature <input id="temperature" type="number" min="0.05" max="2" step="0.05" value="0.8"></label>
     <label>Top-k <input id="topk" type="number" min="1" value="50"></label>
-    <button id="go">Generate</button>
   </div>
-  <div id="out"></div>
+
+  <div class="tabs" id="tabs" hidden>
+    <button data-mode="chat" class="on">Chat</button><button data-mode="complete">Complete</button>
+  </div>
+
+  <section id="complete">
+    <label>Prompt <textarea id="prompt">ROMEO:</textarea></label>
+    <div class="row" style="margin-top:12px"><button id="go">Generate</button></div>
+    <div id="out"></div>
+  </section>
+
+  <section id="chat" hidden>
+    <label style="margin-bottom:12px">System prompt (optional)
+      <input id="system" placeholder="e.g. You are a helpful assistant. Answer briefly."></label>
+    <div id="log"><div class="empty">Ask something to start the conversation.</div></div>
+    <textarea id="msg" placeholder="Message (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div class="row" style="margin-top:12px">
+      <button id="send">Send</button><button id="clear" class="ghost">New chat</button>
+    </div>
+  </section>
   <div id="status"></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let controller = null;
+let controller = null, messages = [], device = "";
 
 async function init() {
   const r = await fetch("/api/checkpoints").then(r => r.json());
+  device = r.device;
   $("ckpt").innerHTML = r.checkpoints.map(c => `<option>${c}</option>`).join("");
-  $("status").textContent = `device: ${r.device}`;
+  $("status").textContent = `device: ${device}`;
   showInfo();
+}
+
+function setMode(mode) {
+  $("chat").hidden = mode !== "chat";
+  $("complete").hidden = mode !== "complete";
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.mode === mode);
 }
 
 async function showInfo() {
   $("info").textContent = "loading…";
   const i = await fetch("/api/info/" + encodeURIComponent($("ckpt").value)).then(r => r.json());
   const m = (i.params / 1e6).toFixed(1);
-  $("info").textContent = `${i.tokenizer} vocab ${i.vocab} · ${m}M params · d${i.d_model} × ${i.n_layers} layers · ` +
-    `context ${i.seq_len} · step ${i.step} · val loss ${i.val.toFixed(3)}`;
+  $("info").textContent = `${i.chat ? "chat model · " : ""}${i.tokenizer} vocab ${i.vocab} · ${m}M params · ` +
+    `d${i.d_model} × ${i.n_layers} layers · context ${i.seq_len} · step ${i.step} · val loss ${i.val.toFixed(3)}`;
+  $("tabs").hidden = !i.chat;
+  setMode(i.chat ? "chat" : "complete");
 }
 
-async function generate() {
-  if (controller) { controller.abort(); return; }
+// POSTs a request and feeds each streamed chunk to onText. Returns when the stream ends or Stop is pressed.
+async function run(path, body, button, label, onText) {
   controller = new AbortController();
-  $("go").textContent = "Stop"; $("go").classList.add("stop");
-  const out = $("out"), prompt = $("prompt").value;
-  out.innerHTML = "";
-  const p = document.createElement("span"); p.className = "prompt"; p.textContent = prompt; out.append(p);
-  const gen = document.createTextNode(""); out.append(gen);
+  button.textContent = "Stop"; button.classList.add("stop");
   const t0 = performance.now(); let chars = 0;
   try {
-    const r = await fetch("/api/generate", {
+    const r = await fetch(path, {
       method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({checkpoint: $("ckpt").value, prompt, tokens: +$("tokens").value,
-                            temperature: +$("temperature").value, top_k: +$("topk").value}),
+      body: JSON.stringify({checkpoint: $("ckpt").value, tokens: +$("tokens").value,
+                            temperature: +$("temperature").value, top_k: +$("topk").value, ...body}),
     });
     if (!r.ok) throw new Error((await r.json()).error);
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     for (;;) {
       const {done, value} = await reader.read();
       if (done) break;
-      gen.data += value; chars += value.length;
+      onText(value); chars += value.length;
       $("status").textContent = `${chars} chars · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
     }
   } catch (e) {
     if (e.name !== "AbortError") $("status").textContent = "error: " + e.message;
   } finally {
     controller = null;
-    $("go").textContent = "Generate"; $("go").classList.remove("stop");
+    button.textContent = label; button.classList.remove("stop");
   }
 }
 
-$("ckpt").onchange = showInfo;
+async function generate() {
+  if (controller) { controller.abort(); return; }
+  const out = $("out"), prompt = $("prompt").value;
+  out.innerHTML = "";
+  const p = document.createElement("span"); p.className = "prompt"; p.textContent = prompt; out.append(p);
+  const gen = document.createTextNode(""); out.append(gen);
+  await run("/api/generate", {prompt}, $("go"), "Generate", t => gen.data += t);
+}
+
+function bubble(role, text) {
+  const d = document.createElement("div"); d.className = "msg " + role; d.textContent = text;
+  $("log").querySelector(".empty")?.remove();
+  $("log").append(d); d.scrollIntoView({block: "end"});
+  return d;
+}
+
+async function send() {
+  if (controller) { controller.abort(); return; }
+  const text = $("msg").value.trim();
+  if (!text) return;
+  $("msg").value = "";
+  messages.push({role: "user", content: text});
+  bubble("user", text);
+  const reply = bubble("assistant", ""), sys = $("system").value.trim();
+  const convo = sys ? [{role: "system", content: sys}, ...messages] : messages;
+  let answer = "";
+  await run("/api/chat", {messages: convo}, $("send"), "Send", t => {
+    answer += t; reply.textContent = answer; reply.scrollIntoView({block: "end"});
+  });
+  messages.push({role: "assistant", content: answer.trim()});  // a stopped reply stays in the history as far as it got
+}
+
+$("ckpt").onchange = () => { messages = []; $("log").innerHTML = '<div class="empty">Ask something to start the conversation.</div>'; showInfo(); };
+$("tabs").onclick = e => e.target.dataset.mode && setMode(e.target.dataset.mode);
 $("go").onclick = generate;
+$("send").onclick = send;
+$("clear").onclick = () => { if (!controller) { messages = []; $("log").innerHTML = '<div class="empty">Ask something to start the conversation.</div>'; } };
 $("prompt").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate(); };
+$("msg").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
 init();
 </script>
 </body>

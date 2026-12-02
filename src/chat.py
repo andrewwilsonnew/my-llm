@@ -1,0 +1,66 @@
+import torch
+import torch.nn as nn
+from tokenizer import BPETokenizer, EOT
+
+# The chat template. Each message is a role token, a newline, then the content; an assistant message ends with EOT,
+# which is how the model learns to stop talking. A conversation is these concatenated:
+#
+#   <|system|>\nYou are helpful.\n<|user|>\nWhat is 2+2?\n<|assistant|>\n4<|endoftext|><|user|>\n...
+#
+# The role markers are special tokens, so they are always one id each and can't be confused with text.
+ROLES = {"system": "<|system|>", "user": "<|user|>", "assistant": "<|assistant|>"}
+
+# Gives a base model's tokenizer the role tokens (and EOT, if it predates it), growing the tied embedding/output
+# matrix to match. New rows start at the mean of the existing ones plus a little noise: an average token, so the new
+# ids don't start with extreme logits, and not quite identical, so their gradients separate them.
+def add_chat_tokens(model, tok):
+    if not isinstance(tok, BPETokenizer):
+        raise SystemExit("chat fine-tuning needs a BPE model (train.py --bpe); a char model can't add role tokens")
+    tok.add_special([EOT, *ROLES.values()])
+    old = model.embed.weight.data
+    if tok.vocab_size > old.shape[0]:
+        extra = old.mean(0) + 0.01 * old.std() * torch.randn(tok.vocab_size - old.shape[0], old.shape[1], device=old.device)
+        model.embed = nn.Embedding.from_pretrained(torch.cat([old, extra]), freeze=False)
+        model.head = nn.Linear(old.shape[1], tok.vocab_size, bias=False, device=old.device)
+        model.head.weight = model.embed.weight  # keep the weights tied
+        model.cfg.vocab_size = tok.vocab_size
+
+def role_ids(tok):
+    return {tok.tok.token_to_id(t) for t in ROLES.values()}
+
+# Encodes one message to ids, and a mask that is True for the tokens the model should learn to produce: the
+# assistant's content and its closing EOT. Everything the user or system wrote, and the role markers, are context
+# only. Each piece is encoded on its own, so text never merges with a marker.
+def encode_message(tok, m):
+    head = tok.encode(ROLES[m["role"]] + "\n")
+    if m["role"] == "assistant":
+        body = tok.encode(m["content"].strip()) + [tok.eot]
+    else:
+        body = tok.encode(m["content"].strip() + "\n")
+    return head + body, [False] * len(head) + [m["role"] == "assistant"] * len(body)
+
+# A conversation (a list of {"role", "content"} dicts) is its messages' encodings concatenated. serve.py builds prompts
+# with this same function, so inference sees exactly the tokens training did. generation_prompt appends
+# "<|assistant|>\n", the cue for the model to reply.
+def encode_chat(tok, messages, generation_prompt=False):
+    ids, mask = [], []
+    for m in messages:
+        i, k = encode_message(tok, m)
+        ids, mask = ids + i, mask + k
+    if generation_prompt:
+        head = tok.encode(ROLES["assistant"] + "\n")
+        ids, mask = ids + head, mask + [False] * len(head)
+    return ids, mask
+
+# Cuts a conversation to fit max_len tokens by keeping whole turns from the start, up to the last assistant reply that
+# fits, so no example ends mid-answer. None if not even the first reply fits.
+def fit_chat(tok, messages, max_len):
+    ids, mask, best = [], [], None
+    for m in messages:
+        i, k = encode_message(tok, m)
+        ids, mask = ids + i, mask + k
+        if len(ids) > max_len:
+            break
+        if m["role"] == "assistant":
+            best = (ids, mask)
+    return best

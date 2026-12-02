@@ -4,3 +4,5 @@ src/wikipedia*
 *.tokens.bin
 *.tokens.json
 *.part
+src/smoltalk*
+src/chat_*.jsonl

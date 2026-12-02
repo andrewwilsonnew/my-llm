@@ -51,6 +51,14 @@ class BPETokenizer:
     def decode(self, ids):
         return self.tok.decode(ids)
 
+    # Adds tokens (e.g. chat role markers) a trained tokenizer lacks; new ids go at the end of the vocab, so the model's
+    # embedding must grow to match (chat.add_chat_tokens does both).
+    def add_special(self, tokens):
+        self.tok.add_special_tokens(tokens)
+        self.vocab_size = self.tok.get_vocab_size()
+        self.eot = self.tok.token_to_id(EOT)
+        return [self.tok.token_to_id(t) for t in tokens]
+
     def state(self):
         return {"kind": "bpe", "json": self.tok.to_str()}
 

@@ -143,14 +143,21 @@ class GPT(nn.Module):
     # position, and, if targets are given, the mean cross-entropy loss: -ln(probability of the true next token).
     # cache: a list of one LayerCache per block, during generation. Positions then continue from what it holds,
     # so the RoPE angles are those of the new tokens' real positions, not 0..T-1.
-    def forward(self, idx, targets=None, cache=None):
+    # sparse_targets (fine-tuning): only positions whose target isn't -100 go through the output layer, and only their
+    # logits are returned, flattened. With a 32K vocab the logits are most of the memory, and in chat data most
+    # positions are prompt or padding, so this roughly halves it. Pretraining leaves it off: every position has a
+    # target, and the masking's data-dependent shape would stop torch.compile fusing the step.
+    def forward(self, idx, targets=None, cache=None, sparse_targets=False):
         pos = cache[0].len if cache else 0
         cos, sin = self.cos[pos:pos + idx.shape[1]], self.sin[pos:pos + idx.shape[1]]
         x = self.drop(self.embed(idx))
         for i, block in enumerate(self.blocks):
             x = block(x, cos, sin, cache[i] if cache else None)
+        if sparse_targets:
+            keep = targets != -100
+            x, targets = x[keep], targets[keep]
         logits = self.head(self.norm(x))
-        loss = None if targets is None else F.cross_entropy(logits.flatten(0, 1), targets.flatten())
+        loss = None if targets is None else F.cross_entropy(logits.flatten(0, -2), targets.flatten())
         return logits, loss
 
     # Autoregressive sampling: predict the next token, append it, repeat max_new times. Yields each new token

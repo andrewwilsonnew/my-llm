@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
 from model import Config, GPT
 from tokenizer import from_checkpoint
+from chat import ROLES, encode_chat, role_ids
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -28,21 +29,26 @@ def load(name):
         model.load_state_dict(ckpt["model"])
         tok = from_checkpoint(ckpt)
         info = {"step": ckpt["step"], "val": ckpt["val"], "tokenizer": ckpt.get("tokenizer", {"kind": "char"})["kind"],
-                "vocab": tok.vocab_size, "params": sum(p.numel() for p in model.parameters()), **ckpt["cfg"]}
+                "vocab": tok.vocab_size, "params": sum(p.numel() for p in model.parameters()),
+                "chat": bool(ckpt.get("chat")), "base": ckpt.get("base"), **ckpt["cfg"]}
         loaded[name] = (model.to(device).eval(), tok, info)
     return loaded[name]
 
-# Yields the new text as it is generated. Decodes the whole continuation each step and emits what was added,
-# because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
-# which is held back until the next token completes it.
-def stream(model, tok, prompt, n, temperature, top_k):
+def prompt_ids(tok, prompt):
     if hasattr(tok, "stoi"):  # the char tokenizer can't encode characters it never saw in training
         prompt = "".join(c for c in prompt if c in tok.stoi)
-    ids = tok.encode(prompt) or tok.encode("\n")
+    return tok.encode(prompt) or tok.encode("\n")
+
+# Yields the new text as it is generated. Decodes the whole continuation each step and emits what was added,
+# because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
+# which is held back until the next token completes it. Stops at EOT (the model ended the document or its reply)
+# and, for a chat model, at a role marker (it started writing the user's next turn itself).
+def stream(model, tok, ids, n, temperature, top_k):
+    stop = {tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())
     idx = torch.tensor([ids], device=device)
     sent, new = "", []
     for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k)):  # KV-cached
-        if nxt.item() == tok.eot:  # the model ended the document
+        if nxt.item() in stop:
             break
         new.append(nxt.item())
         text = tok.decode(new)
@@ -75,12 +81,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send(404, {"error": "not found"})
 
+    # /api/generate continues {"prompt"}; /api/chat replies to {"messages": [{"role", "content"}, ...]} with a chat
+    # checkpoint from finetune.py. Both stream the new text back.
     def do_POST(self):
-        if self.path != "/api/generate":
+        if self.path not in ("/api/generate", "/api/chat"):
             return self.send(404, {"error": "not found"})
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             name, prompt = req["checkpoint"], str(req.get("prompt", ""))
+            messages = [{"role": m["role"], "content": str(m["content"])} for m in req.get("messages", [])]
+            if self.path == "/api/chat" and (not messages or any(m["role"] not in ROLES for m in messages)):
+                raise ValueError("messages")
             n = max(1, min(int(req.get("tokens", 300)), 2000))
             temperature = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))  # 0 would divide by zero
             top_k = max(1, int(req.get("top_k", 50)))
@@ -89,14 +100,18 @@ class Handler(BaseHTTPRequestHandler):
         if name not in CKPTS:
             return self.send(404, {"error": "unknown checkpoint"})
         with lock:
-            model, tok, _ = load(name)
+            model, tok, info = load(name)
+            if self.path == "/api/chat" and not info["chat"]:
+                return self.send(400, {"error": "not a chat checkpoint; fine-tune one with finetune.py"})
+            ids = (encode_chat(tok, messages, generation_prompt=True)[0] if self.path == "/api/chat"
+                   else prompt_ids(tok, prompt))
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Transfer-Encoding", "chunked")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
             try:
-                for piece in stream(model, tok, prompt, n, temperature, top_k):
+                for piece in stream(model, tok, ids, n, temperature, top_k):
                     data = piece.encode()
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
                     self.wfile.flush()
