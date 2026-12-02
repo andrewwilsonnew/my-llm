@@ -1,3 +1,4 @@
+from itertools import islice
 import torch
 import torch.nn as nn
 from tokenizer import BPETokenizer, EOT
@@ -64,3 +65,33 @@ def fit_chat(tok, messages, max_len):
         if m["role"] == "assistant":
             best = (ids, mask)
     return best
+
+# fit_chat for many conversations at once, with identical results. Encoding message by message makes millions of tiny
+# tokenizer calls (on 460K conversations that took ~20 minutes on a pod's CPU). Here every message line of the batch
+# goes to the Rust tokenizer in one encode_batch call, which spreads them over all cores. Lines are split exactly as
+# BPETokenizer.encode splits them, so the ids match; the role markers are encoded once and reused.
+def fit_chats(tok, conversations, max_len):
+    heads = {r: tok.encode(marker + "\n") for r, marker in ROLES.items()}
+    lines, counts = [], []
+    for messages in conversations:
+        for m in messages:
+            text = m["content"].strip() + ("" if m["role"] == "assistant" else "\n")
+            split = text.splitlines(keepends=True)
+            lines += split
+            counts.append(len(split))
+    encoded = iter(tok.tok.encode_batch(lines))
+    bodies = iter([[i for e in islice(encoded, n) for i in e.ids] for n in counts])
+    out = []
+    for messages in conversations:
+        ids, mask, fits = [], [], 0  # fits: length up to the end of the last assistant reply within max_len
+        for m in messages:
+            body = next(bodies)
+            if len(ids) > max_len:  # already past the window: skip the rest of this conversation's messages
+                continue
+            head, reply = heads[m["role"]], m["role"] == "assistant"
+            ids += head + body + ([tok.eot] if reply else [])
+            mask += [False] * len(head) + [reply] * (len(ids) - len(mask) - len(head))
+            if reply and len(ids) <= max_len:
+                fits = len(ids)
+        out.append((ids[:fits], mask[:fits]) if fits else None)
+    return out
