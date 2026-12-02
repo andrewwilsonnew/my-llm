@@ -1,7 +1,8 @@
 import argparse, json, os, random, time
 from dataclasses import asdict
+from itertools import islice
 import torch
-from chat import add_chat_tokens, fit_chat
+from chat import add_chat_tokens, fit_chats
 from common import (add_speed_args, atomic_save, cosine_schedule, load_checkpoint, make_optimizer, pick_device,
                     speed_setup, train_step)
 
@@ -33,19 +34,24 @@ print(f"base {args.base}: step {ckpt['step']}, val {ckpt['val']:.3f}; vocab {bas
 
 # Each conversation becomes one example, cut at a turn boundary to fit the context window (seq_len inputs plus the
 # one-token shift for targets). Targets are -100 (ignored by cross_entropy) wherever the mask says context.
+# The file is read CHUNK conversations at a time and each chunk encoded in one batch (fit_chats sends every message
+# line to the tokenizer at once, across all cores): ~2.5x faster than message by message, which took ~20 minutes for
+# 460K conversations on a pod. Each example is kept as two int32 tensors, a tenth of the memory of Python lists of
+# ints (~20GB for the full set). Splitting chunks across worker processes was tried and didn't help.
+CHUNK = 10_000
+
 def load(path, limit=None):
     examples, dropped, t0 = [], 0, time.time()
     with open(path, encoding="utf-8") as f:
-        for i, line in enumerate(f):
-            if limit and i >= limit:
-                break
-            fit = fit_chat(tok, json.loads(line)["messages"], cfg.seq_len + 1)
-            if fit:
-                ids, mask = fit
-                examples.append((ids, [t if m else -100 for t, m in zip(ids, mask)]))
-            else:
-                dropped += 1
-    trained = sum(sum(t != -100 for t in y) for _, y in examples)
+        lines = islice(f, limit)  # limit None reads them all
+        while chunk := list(islice(lines, CHUNK)):
+            for fit in fit_chats(tok, [json.loads(line)["messages"] for line in chunk], cfg.seq_len + 1):
+                if fit:
+                    ids, mask = torch.tensor(fit[0], dtype=torch.int32), torch.tensor(fit[1])
+                    examples.append((ids, torch.where(mask, ids, -100)))
+                else:
+                    dropped += 1
+    trained = sum(int((y != -100).sum()) for _, y in examples)
     print(f"{path}: {len(examples):,} conversations ({dropped:,} dropped: first reply longer than {cfg.seq_len} tokens), "
           f"{trained:,} trained tokens, {time.time() - t0:.0f}s")
     return examples
@@ -81,8 +87,8 @@ def collate(examples, idx):
     y = torch.full((len(idx), T), -100, dtype=torch.long)
     for r, j in enumerate(idx):
         ids, tgt = examples[j]
-        x[r, :len(ids) - 1] = torch.tensor(ids[:-1])
-        y[r, :len(ids) - 1] = torch.tensor(tgt[1:])
+        x[r, :len(ids) - 1] = ids[:-1]
+        y[r, :len(ids) - 1] = tgt[1:]
     return x.to(device), y.to(device)
 
 val_batches = batches(val_set, shuffle=False)

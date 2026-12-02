@@ -1,6 +1,6 @@
 import pytest
 import torch
-from chat import ROLES, add_chat_tokens, encode_chat, fit_chat
+from chat import ROLES, add_chat_tokens, encode_chat, fit_chat, fit_chats
 from tokenizer import EOT, CharTokenizer
 
 # 3. The chat template, loss mask, truncation and vocab growth.
@@ -45,3 +45,27 @@ def test_add_chat_tokens_grows_vocab_and_keeps_weights(tiny_model, bpe):
 def test_char_model_cannot_be_chat_tuned(tiny_model):
     with pytest.raises(SystemExit):
         add_chat_tokens(tiny_model(vocab=5), CharTokenizer(list("abcde")))
+
+def test_batched_fit_matches_one_at_a_time(chat_tok):
+    # fit_chats encodes a whole batch in one tokenizer call; it must give exactly what fit_chat gives per conversation.
+    convos = [CONVO, CONVO[1:3], [{"role": "user", "content": "line one\nline two\n\nline four"},
+                                  {"role": "assistant", "content": "  spaced  \n reply \n"}],
+              [{"role": "assistant", "content": ""}], CONVO[1:2]]
+    for max_len in (5, 12, 20, 30, 1000):
+        assert fit_chats(chat_tok, convos, max_len) == [fit_chat(chat_tok, c, max_len) for c in convos]
+
+def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
+    import json
+    from dataclasses import asdict
+    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
+    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
+               tmp_path / "base.pt")
+    rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
+            for i in range(40)] + [{"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "far " * 200}]}]
+    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--eval-every", 2,
+                     "--out", "chat.pt")
+    assert "d.jsonl: 40 conversations (1 dropped" in out and "steps (1 epochs of" in out
+    ckpt = torch.load(tmp_path / "chat.pt")
+    assert ckpt["chat"] and ckpt["cfg"]["vocab_size"] == bpe.vocab_size + len(ROLES)
+
