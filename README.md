@@ -1,6 +1,6 @@
 # my-llm
 
-[![tests](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
+[![tests](https://github.com/andrewwilsonnew/my-llm/workflows/tests/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
