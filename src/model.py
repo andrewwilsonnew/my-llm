@@ -60,16 +60,37 @@ class Attention(nn.Module):
 
     # Split into heads, rotate q/k for position, score every query against every earlier key,
     # take the softmax-weighted mix of values, then merge the heads back into one d_model vector.
-    def forward(self, x, cos, sin):
+    # With a cache (generation only), this call's keys and values are stored, and the queries attend to every
+    # stored position, so earlier tokens are never recomputed.
+    def forward(self, x, cos, sin, cache=None):
         B, T, C = x.shape
         q, k, v = self.qkv(x).split([C, self.kv_dim, self.kv_dim], dim=-1)
         q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         k, v = (t.view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2) for t in (k, v))
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+        causal = True
+        if cache is not None:
+            k, v = cache.update(k, v)
+            causal = T > 1  # a prefill (from an empty cache) needs the mask; one new token may see everything stored
         p = self.dropout if self.training else 0.0  # randomly drop attention weights while training only
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=p,  # softmax(QK^T/sqrt(d) + mask) V
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=causal, dropout_p=p,  # softmax(QK^T/sqrt(d) + mask) V
                                            enable_gqa=self.n_kv_heads != self.n_heads)
         return self.out(y.transpose(1, 2).reshape(B, T, C))
+
+# One layer's stored keys and values, preallocated for the whole context window: (B, n_kv_heads, seq_len, head_dim)
+# each. With GQA it holds n_kv_heads, not n_heads, which is where GQA's memory saving comes from.
+class LayerCache:
+    def __init__(self, B, cfg, device, dtype):
+        n_kv, head_dim = cfg.n_kv_heads or cfg.n_heads, cfg.d_model // cfg.n_heads
+        self.k = torch.empty(B, n_kv, cfg.seq_len, head_dim, device=device, dtype=dtype)
+        self.v = torch.empty_like(self.k)
+        self.len = 0
+
+    def update(self, k, v):  # append this call's T positions, return everything stored so far
+        T = k.shape[2]
+        self.k[:, :, self.len:self.len + T], self.v[:, :, self.len:self.len + T] = k, v
+        self.len += T
+        return self.k[:, :, :self.len], self.v[:, :, :self.len]
 
 # Per-token MLP, where most of the parameters (and most stored "knowledge") live.
 # SwiGLU: one projection, passed through SiLU, gates another elementwise, then project back down.
@@ -93,8 +114,8 @@ class Block(nn.Module):
         self.norm2, self.ffn = RMSNorm(cfg.d_model), FeedForward(cfg)
         self.drop = nn.Dropout(cfg.dropout)  # nn.Dropout is a no-op in eval() mode
 
-    def forward(self, x, cos, sin):
-        x = x + self.drop(self.attn(self.norm1(x), cos, sin))  # residual + pre-norm
+    def forward(self, x, cos, sin, cache=None):
+        x = x + self.drop(self.attn(self.norm1(x), cos, sin, cache))  # residual + pre-norm
         return x + self.drop(self.ffn(self.norm2(x)))
 
 # Decoder-only language model: token ids -> embeddings -> n_layers blocks -> logits over the vocabulary.
@@ -120,22 +141,45 @@ class GPT(nn.Module):
 
     # idx: (B, T) token ids. Returns logits (B, T, vocab), a score for every possible next token at every
     # position, and, if targets are given, the mean cross-entropy loss: -ln(probability of the true next token).
-    def forward(self, idx, targets=None):
+    # cache: a list of one LayerCache per block, during generation. Positions then continue from what it holds,
+    # so the RoPE angles are those of the new tokens' real positions, not 0..T-1.
+    def forward(self, idx, targets=None, cache=None):
+        pos = cache[0].len if cache else 0
+        cos, sin = self.cos[pos:pos + idx.shape[1]], self.sin[pos:pos + idx.shape[1]]
         x = self.drop(self.embed(idx))
-        for block in self.blocks:
-            x = block(x, self.cos, self.sin)
+        for i, block in enumerate(self.blocks):
+            x = block(x, cos, sin, cache[i] if cache else None)
         logits = self.head(self.norm(x))
         loss = None if targets is None else F.cross_entropy(logits.flatten(0, 1), targets.flatten())
         return logits, loss
 
-    # Autoregressive sampling: predict the next token, append it, repeat max_new times.
+    # Autoregressive sampling: predict the next token, append it, repeat max_new times. Yields each new token
+    # (B, 1) as it is chosen, so a caller can stream them.
     # temperature < 1 sharpens the distribution (safer, more repetitive); top_k bans all but the k likeliest tokens.
+    #
+    # With use_cache, the prompt is run once (the prefill) and each later step feeds only the newest token, reading
+    # the earlier tokens' keys and values from the cache: O(T) work per token instead of O(T^2) for the full
+    # recompute. When the cache holds a full seq_len window it is rebuilt from the last 3/4 of the window, so the
+    # next seq_len/4 tokens are cheap again. Until the first rebuild the output matches the uncached path exactly;
+    # after it, a token's context can be up to seq_len/4 shorter than the uncached path's full window.
     @torch.no_grad()
-    def generate(self, idx, max_new, temperature=0.8, top_k=50):
+    def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True):
+        T, cache, keep = self.cfg.seq_len, None, self.cfg.seq_len
         for _ in range(max_new):
-            logits, _ = self(idx[:, -self.cfg.seq_len:])  # crop to the context window
+            if not use_cache:
+                logits, _ = self(idx[:, -T:])  # crop to the context window
+            elif cache is None or cache[0].len == T:
+                cache = [LayerCache(idx.shape[0], self.cfg, idx.device, self.embed.weight.dtype) for _ in self.blocks]
+                logits, _ = self(idx[:, -keep:], cache=cache)
+                keep = T - T // 4
+            else:
+                logits, _ = self(idx[:, -1:], cache=cache)
             logits = logits[:, -1] / temperature  # only the last position predicts the new token
             kth = torch.topk(logits, min(top_k, logits.size(-1))).values[:, [-1]]
             logits[logits < kth] = -float("inf")
-            idx = torch.cat([idx, torch.multinomial(F.softmax(logits, -1), 1)], dim=1)
-        return idx
+            nxt = torch.multinomial(F.softmax(logits, -1), 1)
+            idx = torch.cat([idx, nxt], dim=1)
+            yield nxt
+
+    def generate(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True):
+        return torch.cat([idx, *self.stream(idx, max_new, temperature, top_k, use_cache)], dim=1)

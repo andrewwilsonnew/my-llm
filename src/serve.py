@@ -40,12 +40,12 @@ def stream(model, tok, prompt, n, temperature, top_k):
         prompt = "".join(c for c in prompt if c in tok.stoi)
     ids = tok.encode(prompt) or tok.encode("\n")
     idx = torch.tensor([ids], device=device)
-    sent = ""
-    for i in range(n):
-        idx = model.generate(idx, 1, temperature=temperature, top_k=top_k)
-        if idx[0, -1].item() == tok.eot:  # the model ended the document
+    sent, new = "", []
+    for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k)):  # KV-cached
+        if nxt.item() == tok.eot:  # the model ended the document
             break
-        text = tok.decode(idx[0, len(ids):].tolist())
+        new.append(nxt.item())
+        text = tok.decode(new)
         if text.endswith("�") and i < n - 1:
             continue
         if len(text) > len(sent):

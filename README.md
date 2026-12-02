@@ -69,8 +69,8 @@ python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --v
   prints tokens per step and passes over the data at startup. If the GPU runs out of memory, halve `--batch` and
   double `--accum`; the result is the same.
 - `--val-frac 0.005` holds out ~33M tokens, plenty for evaluation, instead of the default 10% (~670M).
-- `--kv-heads 4` shares each key/value head among 3 query heads. That trims ~9.4M of the 110M params; its real saving, a 3x smaller
-  KV cache, needs a KV-cached `generate`, which `model.py` doesn't have yet.
+- `--kv-heads 4` shares each key/value head among 3 query heads: ~9.4M fewer of the 110M params, and a 3x smaller
+  KV cache when generating.
 - Keep the text, token cache and checkpoints on a network volume, so they outlive the pod. If the pod dies, resume
   with `--resume wiki_full.last.pt` and the same flags.
 
@@ -86,7 +86,10 @@ python serve.py bpe.pt wiki.pt --port 9000
 ```
 
 - One generation runs at a time and one checkpoint is kept loaded; switching reloads it from disk.
-- There is no KV cache, so each token reruns the model over the context, as in `sample.py`.
+- Generation uses a KV cache: the prompt runs once, then each new token reads the earlier tokens' keys and values
+  instead of recomputing them. On an M5 that is ~3x faster for the current 23M models (186 -> 523 tokens/s) and ~8x
+  for a 110M, 1024-context one (22 -> 175). When the cache holds a full context window it is rebuilt from the last
+  3/4 of it; until then output is identical to the uncached path (`generate(..., use_cache=False)`).
 - A char model drops prompt characters it never saw in training instead of failing.
 - It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
 
