@@ -3,10 +3,11 @@
 # Shards are downloaded only as far as the target needs: 1% fits in the first, 100% takes all 41 (~17GB of parquet,
 # ~29GB of text out). --delete-shards removes each shard once it has been read, to save disk on a pod.
 # Usage: python get_wikipedia.py [percent] [--delete-shards]
-import argparse, os, urllib.request
+import argparse, os
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from tokenizer import EOT
+from common import download
 
 p = argparse.ArgumentParser()
 p.add_argument("percent", type=float, nargs="?", default=1.0)
@@ -20,9 +21,7 @@ def shard(i):  # ~420MB each; one shard is ~2.4% of the articles
     path = f"wikipedia-{i:05d}.parquet"
     if not os.path.exists(path):
         print(f"downloading shard {i + 1}/{SHARDS}")
-        urllib.request.urlretrieve(URL.format(i), path + ".part")
-        os.rename(path + ".part", path)  # only a complete download gets the real name
-    return path
+    return download(URL.format(i), path)
 
 # The dataset strips citations and reference lists but keeps the back matter around them: section headings with
 # nothing under them ("References", "External links"), the titles of external links, and the article's category tags

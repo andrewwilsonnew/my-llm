@@ -1,9 +1,9 @@
-import argparse, json, math, os, random, time
+import argparse, json, os, random, time
 from dataclasses import asdict
 import torch
-from model import Config, GPT
-from tokenizer import from_checkpoint
 from chat import add_chat_tokens, fit_chat
+from common import (add_speed_args, atomic_save, cosine_schedule, load_checkpoint, make_optimizer, pick_device,
+                    speed_setup, train_step)
 
 # Supervised fine-tuning (SFT) for chat: continues training a base checkpoint on conversations, with the loss only on
 # the assistant's replies. Pretraining taught the model language and facts; this teaches it the turn-taking format,
@@ -20,16 +20,12 @@ p.add_argument("--lr", type=float, default=1e-4)  # ~1/10 of pretraining's: adju
 p.add_argument("--batch", type=int, default=16, help="conversations per forward pass")
 p.add_argument("--accum", type=int, default=1, help="forward passes per optimizer step")
 p.add_argument("--eval-every", type=int, default=200)
-p.add_argument("--bf16", action=argparse.BooleanOptionalAction, help="bfloat16 autocast (default: on with CUDA)")
-p.add_argument("--compile", action=argparse.BooleanOptionalAction, help="torch.compile (default: on with CUDA)")
+add_speed_args(p)
 p.add_argument("--seed", type=int, default=0)
 args = p.parse_args()
 random.seed(args.seed)
 
-ckpt = torch.load(args.base, map_location="cpu")
-tok = from_checkpoint(ckpt)
-model = GPT(Config(**ckpt["cfg"]))
-model.load_state_dict(ckpt["model"])
+model, tok, ckpt = load_checkpoint(args.base)
 base_vocab = model.cfg.vocab_size
 add_chat_tokens(model, tok)
 cfg = model.cfg
@@ -56,13 +52,10 @@ def load(path, limit=None):
 
 train, val_set = load(args.data, args.max_convs), load(args.val, 1000)
 
-device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-torch.set_float32_matmul_precision("high")
+device = pick_device()
 model.to(device)
-bf16 = device == "cuda" and torch.cuda.is_bf16_supported() if args.bf16 is None else args.bf16
-autocast = lambda: torch.autocast(device, dtype=torch.bfloat16, enabled=bf16)
 # Padded batches vary in length, so compile with dynamic shapes rather than recompiling for each new length.
-fwd = torch.compile(model, dynamic=True) if (device == "cuda" if args.compile is None else args.compile) else model
+fwd, autocast, bf16 = speed_setup(model, device, args.bf16, args.compile, dynamic=True)
 
 # Batches are padded to their longest conversation. Grouping similar lengths (sort within shuffled pools of 50
 # batches) cuts the padding a lot, while the pools and the batch order keep it random.
@@ -107,36 +100,26 @@ def val_loss():
 steps_per_epoch = len(batches(train)) // args.accum
 steps = max(1, int(args.epochs * steps_per_epoch))
 warmup = min(100, steps // 10)
-params = list(model.parameters())
-opt = torch.optim.AdamW([{"params": [p for p in params if p.dim() >= 2], "weight_decay": 0.1},
-                         {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0}],
-                        lr=args.lr, betas=(0.9, 0.95), fused=device == "cuda")
-lr_at = lambda s: min(1, (s + 1) / max(1, warmup)) * (0.1 + 0.45 * (1 + math.cos(math.pi * s / steps)))
-sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
+opt = make_optimizer(model, args.lr, device)
+sched = cosine_schedule(opt, steps, warmup)
 print(f"{steps:,} steps ({args.epochs:g} epochs of {steps_per_epoch:,}), batch {args.batch} x accum {args.accum}, "
       f"bf16 {bf16}, compiled {fwd is not model}, on {device}")
 
 def save(step, val):
-    torch.save({"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
-                "chat": True, "base": os.path.basename(args.base)}, args.out + ".part")
-    os.replace(args.out + ".part", args.out)
+    atomic_save({"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
+                 "chat": True, "base": os.path.basename(args.base)}, args.out)
+
+def next_batch():  # the next padded batch, starting a freshly shuffled pass when this one runs out
+    global queue
+    if not queue:
+        queue = batches(train)
+    return collate(train, queue.pop())
 
 best, t0, queue, saved_any = val_loss(), time.time(), [], False
 print(f"step 0 val {best:.3f} (base model, before fine-tuning)")
 model.train()
 for step in range(steps):
-    opt.zero_grad(set_to_none=True)
-    loss = 0.0
-    for _ in range(args.accum):
-        if not queue:
-            queue = batches(train)
-        with autocast():
-            micro = fwd(*collate(train, queue.pop()), sparse_targets=True)[1] / args.accum
-        micro.backward()
-        loss += micro.detach()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    opt.step()
-    sched.step()
+    loss = train_step(model, fwd, opt, sched, autocast, next_batch, args.accum, sparse_targets=True)
     if (step + 1) % args.eval_every == 0 or step == steps - 1:
         val = val_loss()
         saved = val < best

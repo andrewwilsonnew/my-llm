@@ -1,8 +1,7 @@
 import argparse, glob, json, os, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
-from model import Config, GPT
-from tokenizer import from_checkpoint
+from common import load_checkpoint, pick_device
 from chat import ROLES, encode_chat, role_ids
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
@@ -17,17 +16,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CKPTS = {os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(os.path.join(HERE, "*.pt"))))}
 if not CKPTS:
     raise SystemExit("no checkpoints found; train one with train.py or pass paths")
-device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+device = pick_device()
 lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
 loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
 
 def load(name):
     if name not in loaded:
         loaded.clear()
-        ckpt = torch.load(CKPTS[name], map_location="cpu")
-        model = GPT(Config(**ckpt["cfg"]))
-        model.load_state_dict(ckpt["model"])
-        tok = from_checkpoint(ckpt)
+        model, tok, ckpt = load_checkpoint(CKPTS[name])
         info = {"step": ckpt["step"], "val": ckpt["val"], "tokenizer": ckpt.get("tokenizer", {"kind": "char"})["kind"],
                 "vocab": tok.vocab_size, "params": sum(p.numel() for p in model.parameters()),
                 "chat": bool(ckpt.get("chat")), "base": ckpt.get("base"), **ckpt["cfg"]}

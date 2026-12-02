@@ -3,8 +3,9 @@
 # line is {"messages": [{"role": "system"|"user"|"assistant", "content": "..."}, ...]}; any file in that format works
 # with finetune.py.
 # Usage: python get_chat_data.py [train shards, 1-4, default 4]   (each train shard is ~230MB; val is the 48MB test split)
-import json, os, sys, urllib.request
+import json, os, sys
 import pyarrow.parquet as pq
+from common import download
 
 URL = "https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/main/data/{}.parquet"
 n_shards = int(sys.argv[1]) if len(sys.argv) > 1 else 4
@@ -13,9 +14,7 @@ def fetch(name):
     path = f"smoltalk-{name}.parquet"
     if not os.path.exists(path):
         print(f"downloading {name}")
-        urllib.request.urlretrieve(URL.format(name), path + ".part")
-        os.rename(path + ".part", path)  # only a complete download gets the real name
-    return path
+    return download(URL.format(name), path)
 
 def write(out, shards):
     n = 0

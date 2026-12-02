@@ -4,6 +4,7 @@ from dataclasses import asdict
 import torch
 from model import Config, GPT
 from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
+from common import add_speed_args, atomic_save, cosine_schedule, make_optimizer, pick_device, speed_setup, train_step
 
 p = argparse.ArgumentParser()
 p.add_argument("text")
@@ -25,8 +26,7 @@ p.add_argument("--batch", type=int, default=32, help="sequences per forward pass
 p.add_argument("--accum", type=int, default=1, help="forward passes per optimizer step (gradient accumulation)")
 # A step sees batch x accum x seq_len tokens. The default 8K tokens suits Shakespeare; for all of Wikipedia (~6.7B
 # tokens) aim for ~0.5M, as GPT-2 did, e.g. --seq-len 1024 --batch 16 --accum 32, so one pass is ~13K steps, not ~820K.
-p.add_argument("--bf16", action=argparse.BooleanOptionalAction, help="bfloat16 autocast (default: on with CUDA)")
-p.add_argument("--compile", action=argparse.BooleanOptionalAction, help="torch.compile the model (default: on with CUDA)")
+add_speed_args(p)
 p.add_argument("--tokenize-only", action="store_true", help="build the token cache and exit, e.g. on a cheap CPU machine")
 p.add_argument("--bpe-chars", type=int, metavar="N", help="train the BPE on only the first N chars of the training text")
 args = p.parse_args()
@@ -168,22 +168,15 @@ if args.tokenize_only:
 cfg = Config(**ckpt["cfg"]) if ckpt else Config(vocab_size=tok.vocab_size, seq_len=args.seq_len, d_model=args.d_model,
                                                  n_layers=args.layers, n_heads=args.heads, n_kv_heads=args.kv_heads,
                                                  dropout=args.dropout)
-torch.set_float32_matmul_precision("high")  # lets CUDA use TF32 tensor cores for fp32 matmuls; no effect on MPS
-device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+device = pick_device()
 model = GPT(cfg).to(device)
 print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M params on {device}")
 
 steps, warmup, batch, accum = args.steps, 200, args.batch, args.accum
 step_tokens = batch * accum * cfg.seq_len
 print(f"{step_tokens:,} tokens/step, {steps:,} steps = {steps * step_tokens / n_train:.2f} passes over the train set")
-# Weight decay pulls weights toward 0. That regularises the matrices (and the tied embedding), but RMSNorm gains should
-# sit near 1, so 1-D parameters are left undecayed.
-params = list(model.parameters())  # each tensor once, so the tied embedding/head weight isn't listed twice
-groups = [{"params": [p for p in params if p.dim() >= 2], "weight_decay": 0.1},
-          {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0}]
-opt = torch.optim.AdamW(groups, lr=args.lr, betas=(0.9, 0.95), fused=device == "cuda")
-lr_at = lambda s: min(1, (s + 1) / warmup) * (0.1 + 0.45 * (1 + math.cos(math.pi * s / steps)))
-sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
+opt = make_optimizer(model, args.lr, device)  # AdamW; decays the matrices, not the RMSNorm gains
+sched = cosine_schedule(opt, steps, warmup)
 
 # Training windows: the train ids cut into non-overlapping seq_len windows, each visited once per pass in a shuffled
 # order. Random start positions (sampling with replacement) would leave ~37% of the data unseen after one pass's worth
@@ -228,13 +221,8 @@ if ckpt:
     print(f"resumed from {args.resume} at step {start}, best val {best_val:.3f}, pass {windows.epoch} "
           f"window {windows.pos:,}/{windows.n:,}")
 
-# bf16 autocast runs the matmuls at tensor-core speed with half the activation memory; unlike fp16 it keeps fp32's
-# exponent range, so no loss scaling is needed. torch.compile fuses the elementwise ops (RoPE, RMSNorm, SwiGLU) into
-# fewer kernels. Both are worth ~2-3x on a CUDA GPU; on MPS and CPU they are off unless asked for.
-bf16 = device == "cuda" and torch.cuda.is_bf16_supported() if args.bf16 is None else args.bf16
-autocast = lambda: torch.autocast(device, dtype=torch.bfloat16, enabled=bf16)
-fwd = torch.compile(model) if (device == "cuda" if args.compile is None else args.compile) else model  # same weights;
-print(f"bf16 {bf16}, compiled {fwd is not model}")  # checkpoints save `model`, whose keys lack compile's _orig_mod. prefix
+fwd, autocast, bf16 = speed_setup(model, device, args.bf16, args.compile)  # bf16 + torch.compile, on by default with CUDA
+print(f"bf16 {bf16}, compiled {fwd is not model}")
 
 def get_batch(d, starts):
     x = torch.stack([d[i:i + cfg.seq_len] for i in starts]).to(device).long()
@@ -252,11 +240,9 @@ def val_loss():  # average over several batches so the number isn't single-batch
     model.train()
     return loss
 
-def save(path, step, val):  # written to a temporary name and renamed, so a pod dying mid-save can't corrupt a checkpoint
-    torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "cfg": asdict(cfg),
-                "tokenizer": tok.state(), "step": step, "val": val, "best_val": best_val, "windows": windows.state()},
-               path + ".part")
-    os.replace(path + ".part", path)
+def save(path, step, val):
+    atomic_save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "cfg": asdict(cfg),
+                 "tokenizer": tok.state(), "step": step, "val": val, "best_val": best_val, "windows": windows.state()}, path)
 
 last = os.path.splitext(args.out)[0] + ".last.pt"
 
@@ -265,16 +251,7 @@ last = os.path.splitext(args.out)[0] + ".last.pt"
 bits_per_char = lambda loss: loss / chars_per_token / math.log(2)
 
 for step in range(start, steps):
-    opt.zero_grad(set_to_none=True)
-    loss = 0.0
-    for _ in range(accum):  # gradients add up across backward calls, so each micro-batch's loss is scaled by 1/accum
-        with autocast():
-            micro = fwd(*get_batch(train_data, windows.next(batch)))[1] / accum
-        micro.backward()
-        loss += micro.detach()
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    opt.step()
-    sched.step()
+    loss = train_step(model, fwd, opt, sched, autocast, lambda: get_batch(train_data, windows.next(batch)), accum)
     if step % 250 == 0 or step == steps - 1:
         val = val_loss()
         saved = val < best_val

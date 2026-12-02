@@ -8,6 +8,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | File | What it does |
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
+| `src/common.py` | Shared helpers: device, checkpoint loading, AdamW + LR schedule, bf16/compile, a training step, safe saves and downloads |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
 | `src/sample.py` | Generate text from a checkpoint |

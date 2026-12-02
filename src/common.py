@@ -1,0 +1,77 @@
+import argparse, math, os, urllib.request
+import torch
+from model import Config, GPT
+from tokenizer import from_checkpoint
+
+# Helpers shared by the training, fine-tuning, sampling and serving scripts (and the two download scripts), so each
+# script keeps only what is specific to it.
+
+def pick_device():
+    return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+
+# Rebuilds the model and tokenizer a checkpoint holds, on the CPU (move the model with .to(device) after any changes,
+# such as finetune.py growing the vocab). Returns the raw checkpoint too, for its step, val and other fields.
+def load_checkpoint(path):
+    ckpt = torch.load(path, map_location="cpu")
+    model = GPT(Config(**ckpt["cfg"]))
+    model.load_state_dict(ckpt["model"])
+    return model, from_checkpoint(ckpt), ckpt
+
+# Written to a temporary name and renamed, so a process (or pod) dying mid-save can't leave a corrupt file behind.
+def atomic_save(obj, path):
+    torch.save(obj, path + ".part")
+    os.replace(path + ".part", path)
+
+def download(url, path):  # only a complete download gets the real name, so a killed run leaves a .part, not a bad file
+    if not os.path.exists(path):
+        urllib.request.urlretrieve(url, path + ".part")
+        os.rename(path + ".part", path)
+    return path
+
+# AdamW. Weight decay pulls weights toward 0. That regularises the matrices (and the tied embedding), but RMSNorm gains
+# should sit near 1, so 1-D parameters are left undecayed. model.parameters() yields each tensor once, so the tied
+# embedding/head weight isn't listed twice. The fused kernel is CUDA-only.
+def make_optimizer(model, lr, device):
+    params = list(model.parameters())
+    groups = [{"params": [p for p in params if p.dim() >= 2], "weight_decay": 0.1},
+              {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0}]
+    return torch.optim.AdamW(groups, lr=lr, betas=(0.9, 0.95), fused=device == "cuda")
+
+# Linear warmup over `warmup` steps, then cosine decay from the peak LR to 10% of it at `steps`.
+def cosine_schedule(opt, steps, warmup):
+    lr_at = lambda s: min(1, (s + 1) / max(1, warmup)) * (0.1 + 0.45 * (1 + math.cos(math.pi * s / steps)))
+    return torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
+
+def add_speed_args(p):
+    p.add_argument("--bf16", action=argparse.BooleanOptionalAction, help="bfloat16 autocast (default: on with CUDA)")
+    p.add_argument("--compile", action=argparse.BooleanOptionalAction, help="torch.compile the model (default: on with CUDA)")
+
+# bf16 autocast runs the matmuls at tensor-core speed with half the activation memory; unlike fp16 it keeps fp32's
+# exponent range, so no loss scaling is needed. torch.compile fuses the elementwise ops (RoPE, RMSNorm, SwiGLU) into
+# fewer kernels. Both are worth ~2-3x on a CUDA GPU; on MPS and CPU they are off unless asked for. Returns the forward
+# function to train with (the compiled model, or the model itself: same weights either way, and checkpoints save the
+# model, whose keys lack compile's _orig_mod. prefix), a context-manager factory for autocast, and whether bf16 is on.
+# dynamic=True suits batches whose length varies (padded chat data) instead of recompiling for each new length.
+def speed_setup(model, device, bf16_arg, compile_arg, dynamic=False):
+    torch.set_float32_matmul_precision("high")  # lets CUDA use TF32 tensor cores for fp32 matmuls; no effect on MPS
+    bf16 = device == "cuda" and torch.cuda.is_bf16_supported() if bf16_arg is None else bf16_arg
+    autocast = lambda: torch.autocast(device, dtype=torch.bfloat16, enabled=bf16)
+    use_compile = device == "cuda" if compile_arg is None else compile_arg
+    fwd = (torch.compile(model, dynamic=True) if dynamic else torch.compile(model)) if use_compile else model
+    return fwd, autocast, bf16
+
+# One optimizer step over `accum` micro-batches. Gradients add up across backward calls, so each micro-batch's loss is
+# scaled by 1/accum. next_batch() returns a micro-batch's (inputs, targets); forward_kw goes to the model (e.g.
+# sparse_targets=True). Returns the step's mean loss as a tensor.
+def train_step(model, fwd, opt, sched, autocast, next_batch, accum, **forward_kw):
+    opt.zero_grad(set_to_none=True)
+    loss = 0.0
+    for _ in range(accum):
+        with autocast():
+            micro = fwd(*next_batch(), **forward_kw)[1] / accum
+        micro.backward()
+        loss += micro.detach()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    opt.step()
+    sched.step()
+    return loss
