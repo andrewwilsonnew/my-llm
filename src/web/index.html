@@ -54,6 +54,8 @@
     <label>Max tokens <input id="tokens" type="number" min="1" max="2000" value="300"></label>
     <label>Temperature <input id="temperature" type="number" min="0.05" max="2" step="0.05" value="0.8"></label>
     <label>Top-k <input id="topk" type="number" min="1" value="50"></label>
+    <label title="1 = off. 1.1-1.2 discourages repeating words from the last 256 tokens.">Repeat penalty
+      <input id="reppen" type="number" min="1" max="2" step="0.05" value="1.1"></label>
   </div>
 
   <div class="tabs" id="tabs" hidden>
@@ -114,7 +116,8 @@ async function run(path, body, button, label, onText) {
     const r = await fetch(path, {
       method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
       body: JSON.stringify({checkpoint: $("ckpt").value, tokens: +$("tokens").value,
-                            temperature: +$("temperature").value, top_k: +$("topk").value, ...body}),
+                            temperature: +$("temperature").value, top_k: +$("topk").value,
+                            repetition_penalty: +$("reppen").value, ...body}),
     });
     if (!r.ok) throw new Error((await r.json()).error);
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();

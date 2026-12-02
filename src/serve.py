@@ -43,11 +43,12 @@ def prompt_ids(tok, prompt):
 # because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
 # which is held back until the next token completes it. Stops at EOT (the model ended the document or its reply)
 # and, for a chat model, at a role marker (it started writing the user's next turn itself).
-def stream(model, tok, ids, n, temperature, top_k):
+def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
     stop = {tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())
     idx = torch.tensor([ids], device=device)
     sent, new = "", []
-    for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k)):  # KV-cached
+    for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k,  # KV-cached
+                                         repetition_penalty=repetition_penalty)):
         if nxt.item() in stop:
             break
         new.append(nxt.item())
@@ -95,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             n = max(1, min(int(req.get("tokens", 300)), 2000))
             temperature = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))  # 0 would divide by zero
             top_k = max(1, int(req.get("top_k", 50)))
+            repetition_penalty = max(1.0, min(float(req.get("repetition_penalty", 1.0)), 2.0))
         except (ValueError, KeyError, TypeError):
             return self.send(400, {"error": "bad request"})
         if name not in CKPTS:
@@ -111,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
             try:
-                for piece in stream(model, tok, ids, n, temperature, top_k):
+                for piece in stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
                     data = piece.encode()
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
                     self.wfile.flush()

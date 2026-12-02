@@ -163,6 +163,11 @@ class GPT(nn.Module):
     # Autoregressive sampling: predict the next token, append it, repeat max_new times. Yields each new token
     # (B, 1) as it is chosen, so a caller can stream them.
     # temperature < 1 sharpens the distribution (safer, more repetitive); top_k bans all but the k likeliest tokens.
+    # repetition_penalty > 1 makes tokens already in the last repeat_window tokens less likely (the CTRL / Hugging Face
+    # form): a positive logit is divided by it, a negative one multiplied, so either way the token loses ground.
+    # Small models loop easily ("the Louvre Museum, and the Louvre Museum"); 1.1-1.2 curbs that, while much higher
+    # starts banning words an answer needs, like "France" in one about France. The window keeps a long text free to
+    # reuse words from far back, and includes the prompt, so the model doesn't just parrot it.
     #
     # With use_cache, the prompt is run once (the prefill) and each later step feeds only the newest token, reading
     # the earlier tokens' keys and values from the cache: O(T) work per token instead of O(T^2) for the full
@@ -170,7 +175,7 @@ class GPT(nn.Module):
     # next seq_len/4 tokens are cheap again. Until the first rebuild the output matches the uncached path exactly;
     # after it, a token's context can be up to seq_len/4 shorter than the uncached path's full window.
     @torch.no_grad()
-    def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True):
+    def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True, repetition_penalty=1.0, repeat_window=256):
         T, cache, keep = self.cfg.seq_len, None, self.cfg.seq_len
         for _ in range(max_new):
             if not use_cache:
@@ -181,12 +186,17 @@ class GPT(nn.Module):
                 keep = T - T // 4
             else:
                 logits, _ = self(idx[:, -1:], cache=cache)
-            logits = logits[:, -1] / temperature  # only the last position predicts the new token
+            logits = logits[:, -1].float()  # only the last position predicts the new token
+            if repetition_penalty != 1.0:
+                recent = idx[:, -repeat_window:]  # a token repeated in the window is penalised once, not per repeat
+                score = logits.gather(1, recent)
+                logits.scatter_(1, recent, torch.where(score > 0, score / repetition_penalty, score * repetition_penalty))
+            logits = logits / temperature
             kth = torch.topk(logits, min(top_k, logits.size(-1))).values[:, [-1]]
             logits[logits < kth] = -float("inf")
             nxt = torch.multinomial(F.softmax(logits, -1), 1)
             idx = torch.cat([idx, nxt], dim=1)
             yield nxt
 
-    def generate(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True):
-        return torch.cat([idx, *self.stream(idx, max_new, temperature, top_k, use_cache)], dim=1)
+    def generate(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True, repetition_penalty=1.0):
+        return torch.cat([idx, *self.stream(idx, max_new, temperature, top_k, use_cache, repetition_penalty)], dim=1)

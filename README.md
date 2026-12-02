@@ -119,6 +119,10 @@ went from 5.94 to 4.43 val loss on assistant replies in 4 minutes. It learned th
 only the standard library on top of torch. Pick a checkpoint (its tokenizer, size, step and val loss are shown), type
 a prompt, set tokens, temperature and top-k, and the text streams in as it is generated; Stop cancels mid-run.
 A chat checkpoint from `finetune.py` gets a Chat view (with an optional system prompt) as well as Complete.
+Repeat penalty (default 1.1 on the page, `--repetition-penalty` for `sample.py`, 1.0 = off) makes tokens from the last
+256 less likely, dividing a positive logit by it and multiplying a negative one. Small models loop easily: on the
+Wikipedia base model 28% of generated 3-token sequences were repeats at 1.0, 2.9% at 1.1 and 0.6% at 1.2 (chat model:
+15.4%, 2.5%, 1.1%), averaged over 3 prompts x 3 seeds. Much higher starts avoiding words an answer needs.
 
 ```sh
 python serve.py                         # every *.pt in src/
