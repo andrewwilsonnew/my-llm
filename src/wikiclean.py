@@ -15,6 +15,10 @@ BACK_MATTER = {"see also", "notes", "references", "external links", "further rea
 CATEGORY = re.compile(r"^(living people|\d{1,4}s?( bc| bce)? (births|deaths)|.*\b(dis)?establishments in\b.*|"
                       r"\d+(st|nd|rd|th)-century\b.*|.*\bpeople from\b.*|.*\balumni\b.*|.*\bstubs?)$", re.I)
 HEADING = re.compile(r"^([A-Z][A-Za-z&'-]*( [A-Za-z&'-]+){0,3}|\|[}-]?)$")  # "Charts", "Release history", "|}"
+# A category tag is a short label: never a sentence. CATEGORY alone also matches prose that happens to mention
+# "alumni" or "people from", and stripping those would cut an article's real closing paragraph.
+is_category = lambda line: (bool(CATEGORY.match(line)) and len(line) < 100
+                            and not line.rstrip().endswith((".", "!", "?", ":", ";", ",")))  # "(state)" tags end in ")"
 is_prose = lambda line: len(line) >= 150 or (len(line) >= 60 and line.rstrip().endswith((".", "!", "?")))
 
 def strip_tail(text):
@@ -23,7 +27,7 @@ def strip_tail(text):
         if line.strip().lower() in BACK_MATTER and not any(is_prose(l) for l in lines[i + 1:]):
             lines = lines[:i]
             break
-    while lines and (not lines[-1].strip() or CATEGORY.match(lines[-1].strip())):
+    while lines and (not lines[-1].strip() or is_category(lines[-1].strip())):
         lines.pop()
     for _ in range(2):  # an emptied table section leaves one or two headings ("Charts", "Certifications")
         while lines and not lines[-1].strip():  # blank lines between headings don't count toward the two

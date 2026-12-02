@@ -28,3 +28,14 @@ def test_resume_from_old_format_checkpoint(run_script, tmp_path, tiny_text):
     torch.save(old, tmp_path / "old.pt")
     out = run_script("train.py", "t.txt", 10, "--resume", "old.pt", "--out", "r.pt")
     assert "optimizer state not restored (old checkpoint format)" in out and "9 train" in out
+
+def test_resume_reuses_a_bpe_chars_cache(run_script, tmp_path, tiny_text):
+    # A --bpe-chars cache records how its tokenizer was trained; a resume (whose tokenizer comes from the checkpoint)
+    # must still match it rather than re-tokenize the corpus (review finding 1).
+    (tmp_path / "t.txt").write_text(tiny_text)
+    bpe = ["--bpe", 300, "--bpe-chars", 5000]
+    assert "tokenizing" in run_script("train.py", "t.txt", *bpe, "--tokenize-only")
+    assert "tokens from" in run_script("train.py", "t.txt", 5, *bpe, *TINY, "--out", "t.pt")
+    for flags in (bpe, ["--bpe", 300]):  # with the same flags, or without --bpe-chars
+        out = run_script("train.py", "t.txt", 8, *flags, "--resume", "t.last.pt", "--out", "t.pt")
+        assert "tokens from" in out and "tokenizing" not in out

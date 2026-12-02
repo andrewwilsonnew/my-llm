@@ -1,4 +1,4 @@
-import copy, json, os, socket, subprocess, sys, time, urllib.error, urllib.request
+import copy, http.client, json, os, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
 from dataclasses import asdict
 import pytest
 import torch
@@ -48,10 +48,12 @@ def server(tmp_path_factory, bpe):
     add_chat_tokens(model, tok)
     torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "tokenizer": tok.state(), "step": 2, "val": 4.0,
                 "chat": True, "base": "base.pt"}, d / "chat.pt")
+    shutil.copy(d / "base.pt", d / "my run.pt")  # a name the page must URL-encode
     with socket.socket() as s:  # a free port
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    proc = subprocess.Popen([sys.executable, str(SRC / "serve.py"), d / "base.pt", d / "chat.pt", "--port", str(port)],
+    proc = subprocess.Popen([sys.executable, str(SRC / "serve.py"), d / "base.pt", d / "chat.pt", d / "my run.pt",
+                             "--port", str(port)],
                             env={**os.environ, "PYTHONPATH": str(SRC)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
     url = f"http://127.0.0.1:{port}"
@@ -82,7 +84,7 @@ def post(url, body):
 def test_page_and_checkpoint_list(server):
     status, page = get(server + "/")
     assert status == 200 and "<title>my-llm</title>" in page
-    assert json.loads(get(server + "/api/checkpoints")[1])["checkpoints"] == ["base.pt", "chat.pt"]
+    assert json.loads(get(server + "/api/checkpoints")[1])["checkpoints"] == ["base.pt", "chat.pt", "my run.pt"]
 
 def test_info(server):
     base, chat = (json.loads(get(f"{server}/api/info/{n}")[1]) for n in ("base.pt", "chat.pt"))
@@ -109,6 +111,52 @@ def test_chat_replies_only_with_a_chat_checkpoint(server):
     ("/api/chat", {"checkpoint": "chat.pt", "messages": [{"role": "bot", "content": "hi"}]}, 400),
     ("/api/chat", {"checkpoint": "chat.pt", "messages": []}, 400),
     ("/api/nothing", {}, 404),
+    ("/api/generate", {"checkpoint": "base.pt", "tokens": 1e999}, 400),   # int(inf) raised OverflowError (finding 6)
+    ("/api/generate", {"checkpoint": "base.pt", "top_k": -1e999}, 400),
 ])
 def test_bad_requests_are_rejected(server, path, body, code):
     assert post(server + path, body)[0] == code
+
+def raw(server, request):  # sends bytes as-is and returns the whole response, for what urllib would tidy away
+    host, port = server.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=30) as s:
+        s.sendall(request)
+        s.shutdown(socket.SHUT_WR)
+        out = b""
+        while chunk := s.recv(65536):
+            out += chunk
+    return out
+
+def test_streamed_reply_is_valid_http_1_1_chunked(server):
+    # Chunked encoding is only defined for HTTP/1.1; Chromium shows the chunk framing in an HTTP/1.0 reply (finding 2).
+    body = json.dumps({"checkpoint": "base.pt", "prompt": "the cat", "tokens": 5}).encode()
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+    head, payload = out.split(b"\r\n\r\n", 1)
+    assert head.startswith(b"HTTP/1.1 200") and b"Transfer-Encoding: chunked" in head
+    assert payload.endswith(b"0\r\n\r\n")
+
+def test_keep_alive_connection_serves_several_requests(server):
+    # With HTTP/1.1 a browser reuses connections, so every reply must be framed and every request body consumed,
+    # including one sent to an unknown path.
+    host, port = server.removeprefix("http://").split(":")
+    c = http.client.HTTPConnection(host, int(port), timeout=30)
+    for method, path, body in [("POST", "/api/nothing", b'{"junk": 1}'), ("GET", "/api/checkpoints", None),
+                               ("POST", "/api/generate", b'{"checkpoint": "base.pt", "tokens": 3}'),
+                               ("GET", "/api/info/base.pt", None)]:
+        c.request(method, path, body=body)
+        r = c.getresponse()
+        r.read()
+        assert r.status == (404 if path == "/api/nothing" else 200)
+    c.close()
+
+def test_info_url_decodes_the_checkpoint_name(server):
+    status, info = get(server + "/api/info/my%20run.pt")  # what encodeURIComponent sends (finding 7)
+    assert status == 200 and json.loads(info)["step"] == 1
+
+def test_malformed_requests_get_an_error_reply(server):
+    # log_message read self.path before it was set, so a bad request line dropped the connection (finding 5).
+    assert b" 400 " in raw(server, b"NOT A VALID REQUEST LINE\r\n\r\n").split(b"\r\n")[0]
+    deep = b"[" * 100_000  # deeper than json can parse: RecursionError (finding 6)
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(deep), deep))
+    assert out.startswith(b"HTTP/1.1 400")
+

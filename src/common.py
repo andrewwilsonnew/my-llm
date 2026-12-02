@@ -1,4 +1,4 @@
-import argparse, math, os, urllib.request
+import argparse, math, os, shutil, time, urllib.error, urllib.request
 import torch
 from model import Config, GPT
 from tokenizer import from_checkpoint
@@ -22,10 +22,40 @@ def atomic_save(obj, path):
     torch.save(obj, path + ".part")
     os.replace(path + ".part", path)
 
-def download(url, path):  # only a complete download gets the real name, so a killed run leaves a .part, not a bad file
-    if not os.path.exists(path):
-        urllib.request.urlretrieve(url, path + ".part")
-        os.rename(path + ".part", path)
+# Downloads to <path>.part and renames it only when complete, so a killed run never leaves a truncated file under the
+# real name. A stall times out instead of hanging forever, and a failure is retried with backoff, resuming the .part
+# with an HTTP Range request when the server supports it: one network hiccup in a 41-shard Wikipedia download no
+# longer throws away the shards already fetched.
+def download(url, path, attempts=5, timeout=60):
+    part = path + ".part"
+    for attempt in range(attempts):
+        if os.path.exists(path):
+            return path
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                resumed = have and r.status == 206  # a server that ignores Range sends the whole file (200)
+                length = r.headers.get("Content-Length")
+                expected = None if length is None else (have if resumed else 0) + int(length)
+                with open(part, "ab" if resumed else "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+            if expected is not None and os.path.getsize(part) != expected:
+                raise OSError(f"incomplete download: {os.path.getsize(part)} of {expected} bytes")
+            os.rename(part, path)
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:  # nothing left to send: the .part was already complete (killed before rename)
+                os.rename(part, path)
+                continue
+            if attempt == attempts - 1:
+                raise
+            print(f"download of {os.path.basename(path)} failed ({e}); retrying in {2 ** attempt}s", flush=True)
+            time.sleep(2 ** attempt)
+        except OSError as e:  # URLError, timeouts and dropped connections are all OSErrors
+            if attempt == attempts - 1:
+                raise
+            print(f"download of {os.path.basename(path)} failed ({e}); retrying in {2 ** attempt}s", flush=True)
+            time.sleep(2 ** attempt)
     return path
 
 # AdamW. Weight decay pulls weights toward 0. That regularises the matrices (and the tied embedding), but RMSNorm gains

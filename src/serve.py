@@ -1,4 +1,5 @@
 import argparse, glob, json, os, threading
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
 from common import load_checkpoint, pick_device
@@ -30,13 +31,15 @@ def prompt_ids(tok, prompt):
 # Yields the new text as it is generated. Decodes the whole continuation each step and emits what was added,
 # because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
 # which is held back until the next token completes it. Stops at EOT (the model ended the document or its reply)
-# and, for a chat model, at a role marker (it started writing the user's next turn itself).
+# and, for a chat model, at a role marker (it started writing the user's next turn itself). Those stop tokens are
+# exempt from the repetition penalty: a chat prompt always holds role markers, and earlier replies end in EOT, so
+# penalising them would make the model less and less likely to end its reply as a conversation grows.
 def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
-    stop = {tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())
+    stop = ({tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())) - {None}
     idx = torch.tensor([ids], device=device)
     sent, new = "", []
     for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k,  # KV-cached
-                                         repetition_penalty=repetition_penalty)):
+                                         repetition_penalty=repetition_penalty, no_penalty_ids=stop)):
         if nxt.item() in stop:
             break
         new.append(nxt.item())
@@ -48,6 +51,11 @@ def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
             sent = text
 
 class Handler(BaseHTTPRequestHandler):
+    # Chunked transfer encoding (how generations stream) is only defined for HTTP/1.1. The default, HTTP/1.0, made the
+    # framing invalid, and Chromium browsers then show the chunk sizes in the text. Every non-streamed reply sets
+    # Content-Length, so keep-alive connections stay well-framed.
+    protocol_version = "HTTP/1.1"
+
     def send(self, code, body, kind="application/json"):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
@@ -62,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/checkpoints":
             self.send(200, {"checkpoints": list(CKPTS), "device": device})
         elif self.path.startswith("/api/info/"):
-            name = self.path[len("/api/info/"):]
+            name = unquote(self.path[len("/api/info/"):])  # the page sends encodeURIComponent(name)
             if name not in CKPTS:
                 return self.send(404, {"error": "unknown checkpoint"})
             with lock:
@@ -73,10 +81,15 @@ class Handler(BaseHTTPRequestHandler):
     # /api/generate continues {"prompt"}; /api/chat replies to {"messages": [{"role", "content"}, ...]} with a chat
     # checkpoint from finetune.py. Both stream the new text back.
     def do_POST(self):
+        try:  # read the whole body first: on a kept-alive connection, unread bytes would be taken as the next request
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        except ValueError:
+            self.close_connection = True
+            return self.send(400, {"error": "bad request"})
         if self.path not in ("/api/generate", "/api/chat"):
             return self.send(404, {"error": "not found"})
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            req = json.loads(body)
             name, prompt = req["checkpoint"], str(req.get("prompt", ""))
             messages = [{"role": m["role"], "content": str(m["content"])} for m in req.get("messages", [])]
             if self.path == "/api/chat" and (not messages or any(m["role"] not in ROLES for m in messages)):
@@ -85,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
             temperature = max(0.05, min(float(req.get("temperature", 0.8)), 2.0))  # 0 would divide by zero
             top_k = max(1, int(req.get("top_k", 50)))
             repetition_penalty = max(1.0, min(float(req.get("repetition_penalty", 1.0)), 2.0))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):  # e.g. "tokens": 1e999 -> int(inf)
             return self.send(400, {"error": "bad request"})
         if name not in CKPTS:
             return self.send(404, {"error": "unknown checkpoint"})
@@ -107,10 +120,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
-                pass  # the browser pressed Stop; free the lock for the next request
+                self.close_connection = True  # the browser pressed Stop; free the lock for the next request
 
     def log_message(self, fmt, *a):
-        if not self.path.startswith("/api/info"):
+        if not getattr(self, "path", "").startswith("/api/info"):  # path is unset for a malformed request line
             super().log_message(fmt, *a)
 
 def main():

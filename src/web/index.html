@@ -34,6 +34,7 @@
   .msg { white-space: pre-wrap; padding: 10px 14px; border-radius: 10px; max-width: 85%; }
   .msg.user { align-self: flex-end; background: var(--user); }
   .msg.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
+  .msg.failed { opacity: .5; }
   .empty { color: var(--muted); font-size: 13px; align-self: center; margin-top: 80px; }
   #msg { min-height: 60px; font-family: inherit; font-size: 15px; }
   #status { font-size: 12px; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; }
@@ -107,7 +108,8 @@ async function showInfo() {
   setMode(i.chat ? "chat" : "complete");
 }
 
-// POSTs a request and feeds each streamed chunk to onText. Returns when the stream ends or Stop is pressed.
+// POSTs a request and feeds each streamed chunk to onText. Resolves when the stream ends or Stop is pressed: true
+// then, false if the request failed (an error status or a dropped connection).
 async function run(path, body, button, label, onText) {
   controller = new AbortController();
   button.textContent = "Stop"; button.classList.add("stop");
@@ -127,8 +129,11 @@ async function run(path, body, button, label, onText) {
       onText(value); chars += value.length;
       $("status").textContent = `${chars} chars · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
     }
+    return true;
   } catch (e) {
-    if (e.name !== "AbortError") $("status").textContent = "error: " + e.message;
+    if (e.name === "AbortError") return true;  // Stop: what streamed so far is a valid (short) reply
+    $("status").textContent = "error: " + e.message;
+    return false;
   } finally {
     controller = null;
     button.textContent = label; button.classList.remove("stop");
@@ -156,22 +161,38 @@ async function send() {
   const text = $("msg").value.trim();
   if (!text) return;
   $("msg").value = "";
-  messages.push({role: "user", content: text});
-  bubble("user", text);
+  // This conversation's own array: if the chat is reset mid-reply (new checkpoint, New chat), the reply lands in the
+  // discarded history, not the new one.
+  const history = messages;
+  history.push({role: "user", content: text});
+  const asked = bubble("user", text);
   const reply = bubble("assistant", ""), sys = $("system").value.trim();
-  const convo = sys ? [{role: "system", content: sys}, ...messages] : messages;
+  const convo = sys ? [{role: "system", content: sys}, ...history] : history;
   let answer = "";
-  await run("/api/chat", {messages: convo}, $("send"), "Send", t => {
+  const ok = await run("/api/chat", {messages: convo}, $("send"), "Send", t => {
     answer += t; reply.textContent = answer; reply.scrollIntoView({block: "end"});
   });
-  messages.push({role: "assistant", content: answer.trim()});  // a stopped reply stays in the history as far as it got
+  if (ok) {
+    history.push({role: "assistant", content: answer.trim()});  // a stopped reply stays in the history as far as it got
+  } else {  // the request failed: leave no unanswered turn behind, and give the text back to retry
+    history.pop();
+    reply.remove();
+    asked.classList.add("failed"); asked.title = "not sent";
+    if (!$("msg").value) $("msg").value = text;
+  }
 }
 
-$("ckpt").onchange = () => { messages = []; $("log").innerHTML = '<div class="empty">Ask something to start the conversation.</div>'; showInfo(); };
+function resetChat() {  // stops any reply in progress, so it can't carry over into the new conversation
+  if (controller) controller.abort();
+  messages = [];
+  $("log").innerHTML = '<div class="empty">Ask something to start the conversation.</div>';
+}
+
+$("ckpt").onchange = () => { resetChat(); showInfo(); };
 $("tabs").onclick = e => e.target.dataset.mode && setMode(e.target.dataset.mode);
 $("go").onclick = generate;
 $("send").onclick = send;
-$("clear").onclick = () => { if (!controller) { messages = []; $("log").innerHTML = '<div class="empty">Ask something to start the conversation.</div>'; } };
+$("clear").onclick = resetChat;
 $("prompt").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate(); };
 $("msg").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
 init();

@@ -167,7 +167,8 @@ class GPT(nn.Module):
     # form): a positive logit is divided by it, a negative one multiplied, so either way the token loses ground.
     # Small models loop easily ("the Louvre Museum, and the Louvre Museum"); 1.1-1.2 curbs that, while much higher
     # starts banning words an answer needs, like "France" in one about France. The window keeps a long text free to
-    # reuse words from far back, and includes the prompt, so the model doesn't just parrot it.
+    # reuse words from far back, and includes the prompt, so the model doesn't just parrot it. no_penalty_ids (e.g.
+    # EOT and chat role markers) are never penalised, since a prompt full of them must not stop the model ending.
     #
     # With use_cache, the prompt is run once (the prefill) and each later step feeds only the newest token, reading
     # the earlier tokens' keys and values from the cache: O(T) work per token instead of O(T^2) for the full
@@ -175,8 +176,10 @@ class GPT(nn.Module):
     # next seq_len/4 tokens are cheap again. Until the first rebuild the output matches the uncached path exactly;
     # after it, a token's context can be up to seq_len/4 shorter than the uncached path's full window.
     @torch.no_grad()
-    def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True, repetition_penalty=1.0, repeat_window=256):
+    def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True, repetition_penalty=1.0, repeat_window=256,
+               no_penalty_ids=()):
         T, cache, keep = self.cfg.seq_len, None, self.cfg.seq_len
+        exempt = torch.tensor(sorted(no_penalty_ids), device=idx.device, dtype=idx.dtype)
         for _ in range(max_new):
             if not use_cache:
                 logits, _ = self(idx[:, -T:])  # crop to the context window
@@ -190,7 +193,8 @@ class GPT(nn.Module):
             if repetition_penalty != 1.0:
                 recent = idx[:, -repeat_window:]  # a token repeated in the window is penalised once, not per repeat
                 score = logits.gather(1, recent)
-                logits.scatter_(1, recent, torch.where(score > 0, score / repetition_penalty, score * repetition_penalty))
+                penalised = torch.where(score > 0, score / repetition_penalty, score * repetition_penalty)
+                logits.scatter_(1, recent, torch.where(torch.isin(recent, exempt), score, penalised))
             logits = logits / temperature
             kth = torch.topk(logits, min(top_k, logits.size(-1))).values[:, [-1]]
             logits[logits < kth] = -float("inf")

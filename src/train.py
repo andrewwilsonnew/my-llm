@@ -70,7 +70,11 @@ def load_cache():
     # a new run wants one trained on this text, not one a resumed run brought in from its checkpoint.
     same_tok = (from_checkpoint({"tokenizer": meta["tokenizer"]}).state() == ckpt_tok.state() if ckpt
                 else meta["trained_here"])
-    return meta if complete and meta["source"] == source and same_tok else None
+    # On resume the tokenizer comes from the checkpoint and same_tok checks it directly, so how the cached one was
+    # trained (the bpe_* keys a fresh --bpe-chars run records) doesn't matter. Comparing them anyway made every resume of
+    # a --bpe-chars run miss the cache and re-tokenize the whole corpus.
+    drop_bpe = lambda s: {k: v for k, v in s.items() if not (ckpt and k.startswith("bpe_"))}
+    return meta if complete and drop_bpe(meta["source"]) == drop_bpe(source) and same_tok else None
 
 # The corpus is streamed in chunks rather than read whole: 1% of Wikipedia is 287M chars, which Python stores at
 # 4 bytes/char (one emoji does it), and its token ids as a Python list cost ~36 bytes each.

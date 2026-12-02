@@ -166,7 +166,7 @@ models and synthetic text, with no downloads or checkpoints:
 
 ## Results
 
-These were measured before the shuffled-window sampler, the fixed val set, the scaled residual init and the
+The table below was measured before the shuffled-window sampler, the fixed val set, the scaled residual init and the
 no-decay norm gains. In a 300-step check on Tiny Shakespeare (char, defaults) those changes took val loss from
 1.868 to 1.733 at the same speed.
 
@@ -186,6 +186,43 @@ A 57M-parameter model (d768, 8 layers) on the complete works overfit after ~1,50
 The Wikipedia trial was run when the whole corpus was held in memory, which needed more than 16GB of RAM. Now that it
 is streamed and cached, a 30-step run from the cache peaks at 8.0GB on MPS (0.65GB resident), mostly the 32K-vocab
 logits: 32 x 256 x 32,768 floats is 1GB per batch, before gradients.
+
+### All of English Wikipedia, then chat fine-tuning (one H100)
+
+Run on a Runpod H100 SXM ($4.39/h) with the commands in "Training on all of Wikipedia" (`--batch 32 --accum 16`, the
+same 524K tokens per step) and "Chat fine-tuning".
+
+| | |
+|---|---|
+| Data | all 41 shards: 6,407,814 articles, 18.4B chars after stripping back matter |
+| Tokenizer | BPE 32,768, trained on a 500M-char sample spread through the file; 4.20 chars/token |
+| Tokens | 4,346,961,939 train, every 200th article held out for val |
+| Model | 100.7M params: d768, 12 layers, 12 heads with 4 key/value heads (GQA), 1,024-token context |
+| Training | 8,292 steps of 524,288 tokens = one pass; bf16 + `torch.compile`; ~1.0 s/step, ~520K tokens/s |
+| Time and cost | data prep 44 min (on the GPU pod; no CPU pod was free), training 2h17m; $13.34 in all |
+| Val loss | 10.46 at step 0, 3.74 at 500, 2.96 at 3,500, **2.782** at the end: **0.955 bits/char** |
+
+Val loss was still falling slightly at the end, as the learning rate decayed. The model writes fluent, encyclopedic
+text whose facts are often invented ("The Eiffel Tower is a long high tower on the western shore of the island of
+Santiago, Chile"). It leaves double spaces where the dataset dropped numbers from unit-conversion templates. This
+corpus was built before two `wikiclean.py` fixes: some articles still end in an empty table heading, and some lost
+a closing sentence that mentioned "alumni" or "people from".
+
+Chat fine-tuning on smol-smoltalk:
+
+| | |
+|---|---|
+| Data | 451,118 conversations (9,223 dropped: first reply over 1,024 tokens), 220M assistant tokens trained on |
+| Training | 7,049 steps (one epoch) of 32 x 2 conversations, LR 1e-4; 13.5 min, after ~20 min encoding on the CPU |
+| Val loss (assistant replies) | 2.830 for the base model, **1.476** fine-tuned |
+
+The chat model takes turns, answers in an assistant's voice ("The capital of France is Paris. Paris is a city known
+for its historical landmarks...") and ends its replies, but its facts are no better than the base model's.
+Encoding the conversations one message at a time in Python took longer than the training; batching it across cores
+is the obvious speed-up for a rerun.
+
+On the M5 MacBook (16GB) the same model trains at ~2,500 tokens/s (bf16 on MPS): about 31 days for the pretraining
+and ~1.5-2 days for the fine-tune, against 2h17m and 13.5 min on the H100.
 
 ## License
 

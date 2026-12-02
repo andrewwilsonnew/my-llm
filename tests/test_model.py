@@ -74,3 +74,11 @@ def test_repetition_penalty_off_is_unchanged(tiny_model):
     m = tiny_model()
     idx = torch.randint(300, (1, 4))
     assert torch.equal(m.generate(idx, 20, top_k=1), m.generate(idx, 20, top_k=1, repetition_penalty=1.0))
+
+def test_repetition_penalty_spares_exempt_ids():
+    # EOT and role markers fill a chat prompt; penalising them would stop replies from ending (review finding 3).
+    m = FixedLogits(Config(vocab_size=4, seq_len=16, d_model=8, n_layers=1, n_heads=2))
+    idx = torch.tensor([[0, 1]])
+    pick = lambda **kw: next(m.stream(idx, 1, top_k=1, use_cache=False, repetition_penalty=3.0, **kw)).item()
+    assert pick() == 2                    # token 0 penalised below token 2
+    assert pick(no_penalty_ids={0}) == 0  # exempt: keeps its full score

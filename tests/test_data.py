@@ -57,3 +57,11 @@ def test_val_holds_out_every_nth_document(run_script, tmp_path):
     val = tok.decode(ids[meta["train_tokens"]:].tolist())
     assert [line for line in val.splitlines() if line.startswith("Article")] == [f"Article {i}" for i in (99, 199, 299, 399)]
     assert ids[:meta["train_tokens"]].count(tok.eot) == 396
+
+def test_keeps_closing_prose_that_mentions_category_words():
+    # CATEGORY's patterns also match sentences; only short, unpunctuated tag lines may be stripped (review finding 4).
+    for end in ["Its notable alumni include the senator John Doe and the physicist Jane Roe, both of whom graduated.",
+                "The festival attracts thousands of people from across the country and abroad each year.",
+                "It was one of several 1880s establishments in the county."]:
+        assert strip_tail(f"{PROSE}\n\n{end}") == f"{PROSE}\n\n{end}"
+    assert strip_tail(f"{PROSE}\n\nPeople from Bristol\nAlumni of Trinity College, Cambridge") == PROSE
