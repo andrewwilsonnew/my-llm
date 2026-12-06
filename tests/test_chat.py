@@ -1,6 +1,7 @@
 import pytest
 import torch
 from chat import ROLES, add_chat_tokens, encode_chat, fit_chat, fit_chats
+from conftest import save_ckpt
 from tokenizer import CharTokenizer
 
 # 3. The chat template, loss mask, truncation and vocab growth.
@@ -54,15 +55,19 @@ def test_batched_fit_matches_one_at_a_time(chat_tok):
     for max_len in (5, 12, 20, 30, 1000):
         assert fit_chats(chat_tok, convos, max_len) == [fit_chat(chat_tok, c, max_len) for c in convos]
 
-def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
+# finetune.py's inputs in tmp_path: base.pt (a tiny BPE model) and d.jsonl with n short conversations, plus one whose
+# first reply is too long for the context window if long_reply.
+def base_and_chats(tmp_path, tiny_model, bpe, n, long_reply=False):
     import json
-    from dataclasses import asdict
-    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
-    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
-               tmp_path / "base.pt")
+    save_ckpt(tiny_model(vocab=bpe.vocab_size, seq_len=64), tmp_path / "base.pt", bpe)
     rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
-            for i in range(40)] + [{"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "far " * 200}]}]
+            for i in range(n)]
+    if long_reply:
+        rows.append({"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "far " * 200}]})
     (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
+    base_and_chats(tmp_path, tiny_model, bpe, 40, long_reply=True)
     out = run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--eval-every", 2,
                      "--out", "chat.pt")
     assert "d.jsonl: 40 conversations (1 dropped" in out and "steps (1 epochs of" in out
@@ -73,14 +78,7 @@ def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
 def test_finetune_writes_a_result_even_if_val_never_improves(run_script, tmp_path, tiny_model, bpe):
     # lr 0 leaves the weights as they were, so val only ties the base model's and no eval saves; the run must still
     # write its output. 55 steps with no eval in between also prints the every-50-steps progress line.
-    import json
-    from dataclasses import asdict
-    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
-    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
-               tmp_path / "base.pt")
-    rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
-            for i in range(40)]
-    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    base_and_chats(tmp_path, tiny_model, bpe, 40)
     out = run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--epochs", 11,
                      "--eval-every", 1000, "--lr", 0, "--out", "chat.pt")
     assert "\n50 train " in out and "-> saved" not in out
@@ -111,14 +109,7 @@ def test_collate_pads_inputs_and_masks_targets():
     assert collate(examples, [0], pad=99, seq_len=32)[0].shape == (1, 32)  # never past the context window
 
 def test_finetune_with_the_same_seed_gives_the_same_model(run_script, tmp_path, tiny_model, bpe):
-    import json
-    from dataclasses import asdict
-    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
-    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
-               tmp_path / "base.pt")
-    rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
-            for i in range(24)]
-    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    base_and_chats(tmp_path, tiny_model, bpe, 24)
     for out in ("a.pt", "b.pt"):
         run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--out", out)
     a, b = (torch.load(tmp_path / f)["model"] for f in ("a.pt", "b.pt"))

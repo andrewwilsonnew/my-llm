@@ -1,11 +1,10 @@
 import copy, http.client, json, os, shutil, socket, struct, subprocess, sys, time, urllib.error, urllib.request
-from dataclasses import asdict
 import pytest
 import torch
 import common
 import serve
 from chat import ROLES, add_chat_tokens
-from conftest import SRC
+from conftest import SRC, save_ckpt
 from tokenizer import CharTokenizer
 
 # The web server, two ways: stream()'s stopping and character handling with a scripted fake model, and the real
@@ -44,12 +43,10 @@ def server(tmp_path_factory, bpe):
     torch.manual_seed(0)
     from model import Config, GPT
     model = GPT(Config(vocab_size=bpe.vocab_size, seq_len=64, d_model=48, n_layers=2, n_heads=4))
-    torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "tokenizer": bpe.state(), "step": 1, "val": 5.0},
-               d / "base.pt")
+    save_ckpt(model, d / "base.pt", bpe, step=1)
     tok = copy.deepcopy(bpe)
     add_chat_tokens(model, tok)
-    torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "tokenizer": tok.state(), "step": 2, "val": 4.0,
-                "chat": True, "base": "base.pt"}, d / "chat.pt")
+    save_ckpt(model, d / "chat.pt", tok, step=2, val=4.0, chat=True, base="base.pt")
     shutil.copy(d / "base.pt", d / "my run.pt")  # a name the page must URL-encode
     with socket.socket() as s:  # a free port
         s.bind(("127.0.0.1", 0))

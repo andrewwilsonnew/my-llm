@@ -105,5 +105,9 @@ def test_resumed_run_matches_an_uninterrupted_one(run_script, tmp_path, tiny_tex
 def test_checkpoints_default_to_the_data_folder(run_script, tmp_path, tiny_text):
     (tmp_path / "t.txt").write_text(tiny_text)  # a text anywhere; its token cache goes beside it
     run_script("train.py", "t.txt", 3, *TINY)
-    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["ckpt.last.pt", "ckpt.pt"]
+    # The best model as .safetensors (weights and metadata), the resumable state as a torch .last.pt.
+    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["ckpt.last.pt", "ckpt.safetensors"]
+    from common import load_checkpoint
+    _, _, ckpt = load_checkpoint(str(tmp_path / "data" / "ckpt.safetensors"))
+    assert ckpt["step"] == 2 and "opt" not in ckpt
     assert (tmp_path / "t.char.tokens.bin").exists()

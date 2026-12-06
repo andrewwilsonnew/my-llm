@@ -16,7 +16,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
 | `src/wikiclean.py` | Strips Wikipedia back matter (empty reference headings, category tags) from articles |
-| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~8s |
+| `tests/` | pytest suite: tiny random models, no downloads; ~10s |
 | `src/common.py` | Shared helpers: device, checkpoint loading, AdamW + LR schedule, bf16/compile, a training step, safe saves and downloads |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
@@ -26,8 +26,8 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
-| `src/get_models.py` | Downloads the trained Wikipedia and chat models from the GitHub release |
-| `src/export.py` | Converts `.pt` checkpoints to `.safetensors` for sharing |
+| `src/get_models.py` | Downloads trained models from the GitHub release, checking each file's SHA-256 |
+| `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
@@ -47,20 +47,22 @@ python src/serve.py           # chat with chat.safetensors, or complete text wit
 
 They are `.safetensors` files: the weights as plain tensors, with the config, tokenizer and training stats as JSON in
 the header, so loading one runs no code (a `.pt` checkpoint is a pickle). Every script that reads a checkpoint takes
-either format; `python src/export.py data/<name>.pt` converts one. They hold no optimizer state, so they sample, serve
-and fine-tune but don't resume. The base model was trained on English Wikipedia text (CC BY-SA 4.0), the chat model
-also on smol-smoltalk (Apache 2.0).
+either format, and `train.py` and `finetune.py` write their models this way; `python src/export.py data/<name>.pt`
+converts an older one. `get_models.py` checks each file against the SHA-256 GitHub records for it, and fetches again
+a local copy that doesn't match. They hold no optimizer state, so they sample, serve and fine-tune but don't resume.
+The base model was trained on English Wikipedia text (CC BY-SA 4.0), the chat model also on smol-smoltalk
+(Apache 2.0).
 
 ## Usage
 
 ```sh
 uv sync && source .venv/bin/activate   # Python 3.15 and the locked dependencies (uv.lock), including pytest
-python src/train.py data/shakespeare.txt                           # char model, 2,500 steps -> data/ckpt.pt
-python src/train.py data/shakespeare_complete.txt --bpe 1024 --out data/bpe.pt   # byte-level BPE, 1,024-token vocab
-python src/sample.py data/bpe.pt --prompt "ROMEO:" --tokens 300
-python src/serve.py                                               # web UI at http://127.0.0.1:8000 for data/*.pt
+python src/train.py data/shakespeare.txt                           # char model, 2,500 steps -> data/ckpt.safetensors
+python src/train.py data/shakespeare_complete.txt --bpe 1024 --out data/bpe.safetensors   # byte-level BPE, 1,024 tokens
+python src/sample.py data/bpe.safetensors --prompt "ROMEO:" --tokens 300
+python src/serve.py                                               # web UI at http://127.0.0.1:8000 for data/'s models
 python src/get_wikipedia.py 1                                     # -> data/wikipedia_1pct.txt (downloads a 420MB shard)
-python src/train.py data/wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out data/wiki.pt
+python src/train.py data/wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out data/wiki.safetensors
 ```
 
 The first run on a text tokenizes it in 4M-character chunks and caches the result beside it:
@@ -78,9 +80,9 @@ Training visits the text as non-overlapping `--seq-len` windows, each once per p
 random offsets, which would leave ~37% of the data unseen after a pass's worth of steps. Val loss is measured on the
 same fixed windows every time. At each eval `<out>.last.pt` is saved with the latest weights and the position in the
 data, alongside `<out>` for the best val loss; `--resume <out>.last.pt` continues exactly where a run stopped.
-Only `.last.pt` holds the optimizer, schedule and random-number state (twice the weights' size), so a resumed run
-draws the same dropout masks as an uninterrupted one; `<out>` has just what sampling, serving and fine-tuning need,
-so it is about a third the size.
+Only `.last.pt` (a torch file) holds the optimizer, schedule and random-number state (twice the weights' size), so a
+resumed run draws the same dropout masks as an uninterrupted one. `<out>` has just what sampling, serving and
+fine-tuning need, a third the size, and is written as `.safetensors` (or as a torch file, if its name ends `.pt`).
 Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forward passes per optimizer step, default 1),
 `--bf16` and `--compile` (both on by default with CUDA, off otherwise; `--no-bf16` / `--no-compile` turn them off).
 
@@ -102,7 +104,7 @@ python src/get_wikipedia.py 100 --delete-shards   # -> data/wikipedia_100pct.txt
 python src/train.py data/wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --tokenize-only
 python src/train.py data/wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --dropout 0 \
     --d-model 768 --layers 12 --heads 12 --kv-heads 4 --seq-len 1024 --lr 6e-4 --batch 16 --accum 32 \
-    --out data/wiki_full.pt
+    --out data/wiki_full.safetensors
 ```
 
 - `--bpe-chars` trains the tokenizer on a 500M-char sample, taken as 4M-char pieces spread evenly through the file;
@@ -130,8 +132,8 @@ model's facts stay as unreliable as they were.
 
 ```sh
 python src/get_chat_data.py                 # -> data/chat_train.jsonl (~460K conversations), data/chat_val.jsonl; ~970MB
-python src/finetune.py data/wiki_full.pt    # -> data/chat.pt
-python src/serve.py data/chat.pt            # the page shows a chat view for chat checkpoints
+python src/finetune.py data/wiki_full.safetensors    # -> data/chat.safetensors
+python src/serve.py data/chat.safetensors            # the page shows a chat view for chat checkpoints
 ```
 
 - The template adds `<|system|>`, `<|user|>` and `<|assistant|>` as special tokens (and `<|endoftext|>` if the base
@@ -154,7 +156,7 @@ went from 5.94 to 4.43 val loss on assistant replies in 4 minutes. It learned th
 
 `python src/serve.py` serves a page for sampling from trained checkpoints at http://127.0.0.1:8000. It uses
 only the standard library on top of torch. Pick a checkpoint (its tokenizer, size, step and val loss are shown), type
-a prompt, set tokens, temperature and top-k, and the text streams in as it is generated; Stop cancels mid-run.
+a prompt, set tokens, temperature and top-k (`--top-k` for `sample.py`), and the text streams in as it is generated; Stop cancels mid-run.
 A chat checkpoint from `finetune.py` gets a Chat view (with an optional system prompt) as well as Complete.
 Repeat penalty (default 1.1 on the page, `--repetition-penalty` for `sample.py`, 1.0 = off) makes tokens from the last
 256 less likely, dividing a positive logit by it and multiplying a negative one. Small models loop easily: on the
@@ -163,7 +165,7 @@ Wikipedia base model 28% of generated 3-token sequences were repeats at 1.0, 2.9
 
 ```sh
 python src/serve.py                                   # every *.pt in data/
-python src/serve.py data/bpe.pt data/wiki.pt --port 9000
+python src/serve.py data/bpe.safetensors data/wiki.safetensors --port 9000
 ```
 
 - One generation runs at a time and one checkpoint is kept loaded; switching reloads it from disk.

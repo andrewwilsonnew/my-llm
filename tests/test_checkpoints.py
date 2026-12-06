@@ -1,15 +1,12 @@
-from dataclasses import asdict
 import pytest
 import torch
 import common, get_models, serve
 from chat import add_chat_tokens
 from common import load_checkpoint, read_checkpoint
+from conftest import save_ckpt
 
 # .safetensors checkpoints: export.py's conversion, loading either format, and get_models.py's download.
 
-def save_pt(model, tok_state, path, **fields):
-    torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "step": 7, "val": 3.5, **tok_state, **fields},
-               path)
 
 @pytest.mark.parametrize("kind", ["bpe_chat", "old_char"])
 def test_export_round_trips_weights_tokenizer_and_fields(run_script, tmp_path, tiny_model, bpe, tiny_text, kind):
@@ -18,11 +15,11 @@ def test_export_round_trips_weights_tokenizer_and_fields(run_script, tmp_path, t
     if kind == "bpe_chat":
         model, tok = tiny_model(vocab=bpe.vocab_size), copy.deepcopy(bpe)
         add_chat_tokens(model, tok)  # grows the tied embedding: the case finetune.py saves
-        save_pt(model, {"tokenizer": tok.state()}, tmp_path / "m.pt", chat=True, base="base.pt")
+        save_ckpt(model, tmp_path / "m.pt", tok, step=7, chat=True, base="base.pt")
     else:  # a checkpoint from before tokenizer.py, which stored only the characters
         tok = CharTokenizer.train(tiny_text)
         model = tiny_model(vocab=tok.vocab_size)
-        save_pt(model, {"chars": tok.chars}, tmp_path / "m.pt")
+        save_ckpt(model, tmp_path / "m.pt", step=7, chars=tok.chars)
     out = run_script("export.py", "m.pt")
     assert "m.safetensors" in out
     (a, ta, ca), (b, tb, cb) = (load_checkpoint(str(tmp_path / f)) for f in ("m.pt", "m.safetensors"))
@@ -34,7 +31,7 @@ def test_export_round_trips_weights_tokenizer_and_fields(run_script, tmp_path, t
 
 def test_a_safetensors_checkpoint_cannot_be_resumed(run_script, tmp_path, tiny_model, bpe, tiny_text):
     (tmp_path / "t.txt").write_text(tiny_text)
-    save_pt(tiny_model(vocab=bpe.vocab_size), {"tokenizer": bpe.state()}, tmp_path / "m.pt")
+    save_ckpt(tiny_model(vocab=bpe.vocab_size), tmp_path / "m.pt", bpe)
     run_script("export.py", "m.pt")
     assert "opt" not in read_checkpoint(str(tmp_path / "m.safetensors"))
     with pytest.raises(SystemExit, match="resume from the <out>.last.pt"):
@@ -49,18 +46,56 @@ def test_serve_lists_both_formats_from_data(tmp_path, monkeypatch):
     serve.main([])
     assert list(serve.CKPTS) == ["a.pt", "b.safetensors"]
 
-def test_get_models_downloads_the_release_files_into_data(run_script, tmp_path, monkeypatch):
+# get_models.py against a fake release: each URL serves FILES[name], and SHA256 holds those bytes' hashes.
+FILES = {"wiki_full": b"w" * 1000, "chat": b"c" * 1000, "shakespeare_complete_bpe1024": b"s" * 1000}
+
+@pytest.fixture
+def fake_release(monkeypatch):
+    import hashlib
     urls = []
     def download(url, path, **kw):
         urls.append(url)
-        open(path, "wb").write(b"x" * 1000)
+        open(path, "wb").write(FILES[url.rsplit("/", 1)[1].removesuffix(".safetensors")])
         return path
     monkeypatch.setattr(get_models, "download", download)
+    monkeypatch.setattr(get_models, "SHA256", {n: hashlib.sha256(b).hexdigest() for n, b in FILES.items()})
+    return urls
+
+def test_get_models_downloads_the_release_files_into_data(run_script, tmp_path, fake_release):
+    urls = fake_release
     out = run_script("get_models.py")
     assert [u.rsplit("/", 2)[1:] for u in urls] == [["models-v1", "wiki_full.safetensors"], ["models-v1", "chat.safetensors"]]
     assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["chat.safetensors", "wiki_full.safetensors"]
-    assert "downloading wiki_full" in out
+    assert "downloading wiki_full" in out and "verified" in out
+    assert "downloading" not in run_script("get_models.py") and len(urls) == 2  # already there and matching
     run_script("get_models.py", "shakespeare_complete_bpe1024")
     assert urls[-1].endswith("/models-v1/shakespeare_complete_bpe1024.safetensors")
     with pytest.raises(SystemExit):
         run_script("get_models.py", "nope")
+
+def test_get_models_refetches_a_local_file_that_does_not_match(run_script, tmp_path, fake_release):
+    (tmp_path / "data" / "chat.safetensors").write_bytes(b"an older upload")
+    out = run_script("get_models.py", "chat")
+    assert "doesn't match the release" in out and fake_release == [get_models.RELEASE.format("chat")]
+    assert (tmp_path / "data" / "chat.safetensors").read_bytes() == FILES["chat"]
+
+def test_get_models_deletes_a_corrupt_download(run_script, tmp_path, fake_release, monkeypatch):
+    monkeypatch.setitem(FILES, "chat", b"truncated")  # not what SHA256 says
+    with pytest.raises(SystemExit, match="doesn't match the release's SHA-256"):
+        run_script("get_models.py", "chat")
+    assert not (tmp_path / "data" / "chat.safetensors").exists()
+
+def test_finetune_writes_safetensors_by_default(run_script, tmp_path, tiny_model, bpe):
+    import json
+    save_ckpt(tiny_model(vocab=bpe.vocab_size, seq_len=64), tmp_path / "base.pt", bpe)
+    rows = [{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "a dog ran"}]}] * 16
+    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8)
+    model, tok, ckpt = load_checkpoint(str(tmp_path / "data" / "chat.safetensors"))
+    assert ckpt["chat"] and ckpt["base"] == "base.pt" and model.head.weight is model.embed.weight
+
+def test_a_foreign_safetensors_file_is_a_clear_error(tmp_path):
+    from safetensors.torch import save_file
+    save_file({"w": torch.zeros(2)}, str(tmp_path / "other.safetensors"))  # no my-llm header
+    with pytest.raises(SystemExit, match="not a my-llm checkpoint"):
+        read_checkpoint(str(tmp_path / "other.safetensors"))
