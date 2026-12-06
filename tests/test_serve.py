@@ -5,7 +5,7 @@ import common
 import serve
 from chat import ROLES, add_chat_tokens
 from conftest import SRC, save_ckpt
-from tokenizer import CharTokenizer
+from tokenizer import CharTokenizer, encode_prompt
 
 # The web server, two ways: stream()'s stopping and character handling with a scripted fake model, and the real
 # serve.py over HTTP with two tiny checkpoints (a base model and a chat model).
@@ -48,10 +48,11 @@ def server(tmp_path_factory, bpe):
     add_chat_tokens(model, tok)
     save_ckpt(model, d / "chat.pt", tok, step=2, val=4.0, chat=True, base="base.pt")
     shutil.copy(d / "base.pt", d / "my run.pt")  # a name the page must URL-encode
+    (d / "broken.safetensors").write_bytes(b"not a checkpoint")  # fails to load
     with socket.socket() as s:  # a free port
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    proc = subprocess.Popen([sys.executable, str(SRC / "serve.py"), d / "base.pt", d / "chat.pt", d / "my run.pt",
+    proc = subprocess.Popen([sys.executable, str(SRC / "serve.py"), d / "base.pt", d / "chat.pt", d / "my run.pt", d / "broken.safetensors",
                              "--port", str(port)],
                             env={**os.environ, "PYTHONPATH": str(SRC)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
@@ -73,7 +74,8 @@ def get(url):
         return r.status, r.read().decode()
 
 def post(url, body):
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode()
@@ -83,7 +85,7 @@ def post(url, body):
 def test_page_and_checkpoint_list(server):
     status, page = get(server + "/")
     assert status == 200 and "<title>my-llm</title>" in page
-    assert json.loads(get(server + "/api/checkpoints")[1])["checkpoints"] == ["base.pt", "chat.pt", "my run.pt"]
+    assert json.loads(get(server + "/api/checkpoints")[1])["checkpoints"] == ["base.pt", "chat.pt", "my run.pt", "broken.safetensors"]
 
 def test_info(server):
     base, chat = (json.loads(get(f"{server}/api/info/{n}")[1]) for n in ("base.pt", "chat.pt"))
@@ -129,7 +131,7 @@ def raw(server, request):  # sends bytes as-is and returns the whole response, f
 def test_streamed_reply_is_valid_http_1_1_chunked(server):
     # Chunked encoding is only defined for HTTP/1.1; Chromium shows the chunk framing in an HTTP/1.0 reply (finding 2).
     body = json.dumps({"checkpoint": "base.pt", "prompt": "the cat", "tokens": 5}).encode()
-    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
     head, payload = out.split(b"\r\n\r\n", 1)
     assert head.startswith(b"HTTP/1.1 200") and b"Transfer-Encoding: chunked" in head
     assert payload.endswith(b"0\r\n\r\n")
@@ -142,7 +144,7 @@ def test_keep_alive_connection_serves_several_requests(server):
     for method, path, body in [("POST", "/api/nothing", b'{"junk": 1}'), ("GET", "/api/checkpoints", None),
                                ("POST", "/api/generate", b'{"checkpoint": "base.pt", "tokens": 3}'),
                                ("GET", "/api/info/base.pt", None)]:
-        c.request(method, path, body=body)
+        c.request(method, path, body=body, headers={"Content-Type": "application/json"} if body else {})
         r = c.getresponse()
         r.read()
         assert r.status == (404 if path == "/api/nothing" else 200)
@@ -156,7 +158,7 @@ def test_malformed_requests_get_an_error_reply(server):
     # log_message read self.path before it was set, so a bad request line dropped the connection (finding 5).
     assert b" 400 " in raw(server, b"NOT A VALID REQUEST LINE\r\n\r\n").split(b"\r\n")[0]
     deep = b"[" * 100_000  # deeper than json can parse: RecursionError (finding 6)
-    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(deep), deep))
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(deep), deep))
     assert out.startswith(b"HTTP/1.1 400")
 
 
@@ -166,7 +168,7 @@ def test_unknown_get_path_is_404(server):
     assert e.value.code == 404
 
 def test_bad_content_length_is_rejected(server):
-    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n")
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: abc\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 400")
 
 def test_client_leaving_mid_stream_frees_the_server(server):
@@ -175,7 +177,7 @@ def test_client_leaving_mid_stream_frees_the_server(server):
     host, port = server.removeprefix("http://").split(":")
     body = json.dumps({"checkpoint": "base.pt", "prompt": "the cat", "tokens": 2000}).encode()
     s = socket.create_connection((host, int(port)), timeout=30)
-    s.sendall(b"POST /api/generate HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+    s.sendall(b"POST /api/generate HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
     assert s.recv(64).startswith(b"HTTP/1.1 200")  # streaming has started
     s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close with a reset, as a dropped tab
     s.close()
@@ -185,8 +187,8 @@ def test_client_leaving_mid_stream_frees_the_server(server):
 
 def test_prompt_drops_characters_a_char_model_never_saw():
     tok = CharTokenizer(list("\nabc"))
-    assert serve.prompt_ids(tok, "a?b!c") == tok.encode("abc")
-    assert serve.prompt_ids(tok, "???") == tok.encode("\n")  # nothing left: start from a newline
+    assert encode_prompt(tok, "a?b!c") == tok.encode("abc")
+    assert encode_prompt(tok, "???") == tok.encode("\n")  # nothing left: start from a newline
 
 def test_main_exits_when_there_are_no_checkpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "DATA", str(tmp_path))  # an empty directory, not data/ (which has checkpoints locally)
@@ -194,3 +196,41 @@ def test_main_exits_when_there_are_no_checkpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["serve.py"])
     with pytest.raises(SystemExit, match="no checkpoints found"):
         serve.main()
+
+
+# Review 3: load failures get a reply, and only this machine's pages can use the server.
+
+def test_a_checkpoint_that_fails_to_load_gets_an_error_reply(server):
+    with pytest.raises(urllib.error.HTTPError) as e:
+        get(server + "/api/info/broken.safetensors")
+    assert e.value.code == 500 and "can't load broken.safetensors" in json.loads(e.value.read())["error"]
+    status, error = post(server + "/api/generate", {"checkpoint": "broken.safetensors", "tokens": 3})
+    assert status == 500 and "can't load" in error
+    assert post(server + "/api/generate", {"checkpoint": "base.pt", "tokens": 3})[0] == 200  # still serving
+
+def test_requests_naming_another_host_are_refused(server):
+    host, port = server.removeprefix("http://").split(":")
+    for request in (b"GET /api/checkpoints HTTP/1.1\r\nHost: evil.example:%s\r\nConnection: close\r\n\r\n" % port.encode(),
+                    b"POST /api/generate HTTP/1.1\r\nHost: evil.example\r\nContent-Type: application/json\r\n"
+                    b"Connection: close\r\nContent-Length: 2\r\n\r\n{}"):
+        assert raw(server, request).startswith(b"HTTP/1.1 403")
+    for name in (b"localhost", b"127.0.0.1", b"[::1]"):
+        assert raw(server, b"GET /api/checkpoints HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\n\r\n"
+                   % (name, port.encode())).startswith(b"HTTP/1.1 200")
+
+def test_a_form_post_cannot_start_a_generation(server):
+    body = json.dumps({"checkpoint": "base.pt", "tokens": 3}).encode()
+    req = urllib.request.Request(server + "/api/generate", data=body, method="POST",
+                                 headers={"Content-Type": "text/plain"})  # what a cross-site form can send
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=30)
+    assert e.value.code == 415
+
+def test_serving_the_network_accepts_any_host(tmp_path, monkeypatch):
+    (tmp_path / "a.pt").touch()
+    monkeypatch.setattr(serve, "CKPTS", {})
+    monkeypatch.setattr(serve, "ThreadingHTTPServer", lambda *a: type("NoServer", (), {"serve_forever": lambda s: None})())
+    serve.main([str(tmp_path / "a.pt"), "--host", "0.0.0.0"])
+    assert serve.local_only is False
+    serve.main([str(tmp_path / "a.pt")])
+    assert serve.local_only is True

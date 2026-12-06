@@ -11,7 +11,9 @@ from common import data_path, download
 from wikiclean import strip_tail
 
 SHARDS = 41
-URL = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en/train-{:05d}-of-00041.parquet"
+# Pinned to the dataset revision the README's runs used, so a rerun downloads the same data.
+REVISION = "b04c8d1ceb2f5cd4588862100d08de323dccfbaa"
+URL = f"https://huggingface.co/datasets/wikimedia/wikipedia/resolve/{REVISION}/20231101.en/train-{{:05d}}-of-00041.parquet"
 
 def shard(i):  # ~420MB each; one shard is ~2.4% of the articles
     path = data_path(f"wikipedia-{i:05d}.parquet")

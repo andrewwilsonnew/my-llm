@@ -41,3 +41,9 @@ def test_top_k_1_always_picks_the_likeliest_token(run_script, tmp_path, tiny_mod
     save(tiny_model(vocab=bpe.vocab_size), bpe, tmp_path / "b.pt")
     runs = {run_sample(run_script, "b.pt", "--prompt", "the cat", "--tokens", 10, "--top-k", 1)[1] for _ in range(3)}
     assert len(runs) == 1  # greedy: the same text every time, where top-k 50 samples differently
+
+def test_a_char_model_skips_prompt_characters_it_never_saw(run_script, tmp_path, tiny_model, tiny_text):
+    tok = CharTokenizer.train(tiny_text)  # no "é" or "!" in its vocabulary
+    save(tiny_model(vocab=tok.vocab_size), tok, tmp_path / "c.pt")
+    _, text = run_sample(run_script, "c.pt", "--prompt", "the café!", "--tokens", 5)
+    assert text.startswith("the caf") and len(text) == len("the caf") + 5

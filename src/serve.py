@@ -3,7 +3,8 @@ from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
 from common import data_path, load_checkpoint, pick_device
-from chat import ROLES, encode_chat, role_ids
+from chat import ROLES, chat_prompt, role_ids
+from tokenizer import encode_prompt
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -12,6 +13,10 @@ CKPTS = {}  # name -> path, filled from the command line in main()
 device = pick_device()
 lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
 loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
+# Bound to localhost, requests must name it as their Host: a web page in the browser can then neither drive the server
+# nor, by pointing its own domain at 127.0.0.1 (DNS rebinding), read its replies. main() lifts this for --host.
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+local_only = True
 
 def load(name):
     if name not in loaded:
@@ -23,10 +28,6 @@ def load(name):
         loaded[name] = (model.to(device).eval(), tok, info)
     return loaded[name]
 
-def prompt_ids(tok, prompt):
-    if hasattr(tok, "stoi"):  # the char tokenizer can't encode characters it never saw in training
-        prompt = "".join(c for c in prompt if c in tok.stoi)
-    return tok.encode(prompt) or tok.encode("\n")
 
 # Yields the new text as it is generated. Decodes the whole continuation each step and emits what was added,
 # because a byte-level BPE token can be half of a multi-byte character; that shows up as a trailing U+FFFD,
@@ -64,7 +65,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def host_ok(self):  # sends 403 and returns False for a Host that isn't this machine, while local-only
+        host = self.headers.get("Host", "")
+        host = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0]
+        if local_only and host not in LOCAL_HOSTS:
+            self.send(403, {"error": "this server only answers requests for localhost"})
+            return False
+        return True
+
+    # load(name), or None after a 500 that says why the checkpoint can't be loaded (a truncated or foreign file).
+    def load_or_fail(self, name):
+        try:
+            return load(name)
+        except (Exception, SystemExit) as e:
+            self.send(500, {"error": f"can't load {name}: {e}"})
+
     def do_GET(self):
+        if not self.host_ok():
+            return
         if self.path == "/":
             self.send(200, open(os.path.join(HERE, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
         elif self.path == "/api/checkpoints":
@@ -74,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
             if name not in CKPTS:
                 return self.send(404, {"error": "unknown checkpoint"})
             with lock:
-                self.send(200, load(name)[2])
+                if m := self.load_or_fail(name):
+                    self.send(200, m[2])
         else:
             self.send(404, {"error": "not found"})
 
@@ -86,8 +105,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.close_connection = True
             return self.send(400, {"error": "bad request"})
+        if not self.host_ok():
+            return
         if self.path not in ("/api/generate", "/api/chat"):
             return self.send(404, {"error": "not found"})
+        # A JSON content type: a page from another site can't send one here without the server's permission (CORS),
+        # which it never gives, while a plain form post could otherwise start a generation.
+        if self.headers.get_content_type() != "application/json":
+            return self.send(415, {"error": "send JSON with Content-Type: application/json"})
         try:
             req = json.loads(body)
             name, prompt = req["checkpoint"], str(req.get("prompt", ""))
@@ -103,11 +128,14 @@ class Handler(BaseHTTPRequestHandler):
         if name not in CKPTS:
             return self.send(404, {"error": "unknown checkpoint"})
         with lock:
-            model, tok, info = load(name)
+            if not (m := self.load_or_fail(name)):
+                return
+            model, tok, info = m
             if self.path == "/api/chat" and not info["chat"]:
                 return self.send(400, {"error": "not a chat checkpoint; fine-tune one with finetune.py"})
-            ids = (encode_chat(tok, messages, generation_prompt=True)[0] if self.path == "/api/chat"
-                   else prompt_ids(tok, prompt))
+            # A chat keeps room for the reply (up to a quarter of the context) and drops its oldest turns to fit.
+            room = model.cfg.seq_len - min(n, model.cfg.seq_len // 4)
+            ids = chat_prompt(tok, messages, room) if self.path == "/api/chat" else encode_prompt(tok, prompt)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Transfer-Encoding", "chunked")
@@ -132,6 +160,8 @@ def main(argv=None):
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args(argv)
+    global local_only
+    local_only = args.host in LOCAL_HOSTS  # --host 0.0.0.0 serves the network, under whatever name it is reached by
     # A run's .last.pt is for resuming it, not a finished model; name one on the command line to sample it anyway.
     found = sorted(p for p in glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors"))
                    if not p.endswith(".last.pt"))
