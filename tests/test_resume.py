@@ -39,3 +39,10 @@ def test_resume_reuses_a_bpe_chars_cache(run_script, tmp_path, tiny_text):
     for flags in (bpe, ["--bpe", 300]):  # with the same flags, or without --bpe-chars
         out = run_script("train.py", "t.txt", 8, *flags, "--resume", "t.last.pt", "--out", "t.pt")
         assert "tokens from" in out and "tokenizing" not in out
+
+def test_progress_line_every_100_steps_between_evals(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    out = run_script("train.py", "t.txt", 102, *TINY, "--out", "t.pt")
+    lines = out.splitlines()
+    assert any(l.startswith("100 train ") and " val " not in l for l in lines)  # evals are at 0, 250, ... and the end
+    assert any(l.startswith("101 train ") and " val " in l for l in lines)

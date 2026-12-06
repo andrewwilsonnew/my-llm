@@ -69,3 +69,20 @@ def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
     ckpt = torch.load(tmp_path / "chat.pt")
     assert ckpt["chat"] and ckpt["cfg"]["vocab_size"] == bpe.vocab_size + len(ROLES)
 
+
+def test_finetune_writes_a_result_even_if_val_never_improves(run_script, tmp_path, tiny_model, bpe):
+    # lr 0 leaves the weights as they were, so val only ties the base model's and no eval saves; the run must still
+    # write its output. 55 steps with no eval in between also prints the every-50-steps progress line.
+    import json
+    from dataclasses import asdict
+    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
+    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
+               tmp_path / "base.pt")
+    rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
+            for i in range(40)]
+    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--epochs", 11,
+                     "--eval-every", 1000, "--lr", 0, "--out", "chat.pt")
+    assert "\n50 train " in out and "-> saved" not in out
+    ckpt = torch.load(tmp_path / "chat.pt")
+    assert ckpt["chat"] and ckpt["step"] == 54

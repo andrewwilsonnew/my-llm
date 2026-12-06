@@ -53,7 +53,7 @@ jobs:
           count() { git ls-files "$@" | xargs cat | grep -cv '^[[:space:]]*$'; }
           code=$(count 'src/*.py' 'src/web/*')
           tests=$(count 'tests/*.py')
-          color=$([ "$PCT" -ge 97 ] && echo brightgreen || ([ "$PCT" -ge 95 ] && echo yellowgreen || echo red))
+          color=$([ "$PCT" -ge 100 ] && echo brightgreen || ([ "$PCT" -ge 99 ] && echo green || echo red))
           mkdir "$RUNNER_TEMP/badges" && cd "$RUNNER_TEMP/badges"
           echo "{\"schemaVersion\": 1, \"label\": \"coverage\", \"message\": \"$PCT%\", \"color\": \"$color\"}" > coverage.json
           echo "{\"schemaVersion\": 1, \"label\": \"lines of code\", \"message\": \"$code + $tests tests\", \"color\": \"blue\"}" > loc.json

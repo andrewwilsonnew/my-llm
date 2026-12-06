@@ -1,10 +1,11 @@
-import copy, http.client, json, os, shutil, socket, subprocess, sys, time, urllib.error, urllib.request
+import copy, http.client, json, os, shutil, socket, struct, subprocess, sys, time, urllib.error, urllib.request
 from dataclasses import asdict
 import pytest
 import torch
 import serve
 from chat import ROLES, add_chat_tokens
 from conftest import SRC
+from tokenizer import CharTokenizer
 
 # The web server, two ways: stream()'s stopping and character handling with a scripted fake model, and the real
 # serve.py over HTTP with two tiny checkpoints (a base model and a chat model).
@@ -160,3 +161,38 @@ def test_malformed_requests_get_an_error_reply(server):
     out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(deep), deep))
     assert out.startswith(b"HTTP/1.1 400")
 
+
+def test_unknown_get_path_is_404(server):
+    with pytest.raises(urllib.error.HTTPError) as e:
+        get(server + "/api/nothing")
+    assert e.value.code == 404
+
+def test_bad_content_length_is_rejected(server):
+    out = raw(server, b"POST /api/generate HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 400")
+
+def test_client_leaving_mid_stream_frees_the_server(server):
+    # The browser's Stop button drops the connection while tokens are still streaming: the server must stop writing
+    # and release the model lock, or every later request would hang.
+    host, port = server.removeprefix("http://").split(":")
+    body = json.dumps({"checkpoint": "base.pt", "prompt": "the cat", "tokens": 2000}).encode()
+    s = socket.create_connection((host, int(port)), timeout=30)
+    s.sendall(b"POST /api/generate HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+    assert s.recv(64).startswith(b"HTTP/1.1 200")  # streaming has started
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close with a reset, as a dropped tab
+    s.close()
+    start = time.time()
+    assert post(server + "/api/generate", {"checkpoint": "base.pt", "tokens": 3})[0] == 200
+    assert time.time() - start < 20
+
+def test_prompt_drops_characters_a_char_model_never_saw():
+    tok = CharTokenizer(list("\nabc"))
+    assert serve.prompt_ids(tok, "a?b!c") == tok.encode("abc")
+    assert serve.prompt_ids(tok, "???") == tok.encode("\n")  # nothing left: start from a newline
+
+def test_main_exits_when_there_are_no_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "HERE", str(tmp_path))  # an empty directory, not src/ (which has checkpoints locally)
+    monkeypatch.setattr(serve, "CKPTS", {})
+    monkeypatch.setattr(sys, "argv", ["serve.py"])
+    with pytest.raises(SystemExit, match="no checkpoints found"):
+        serve.main()
