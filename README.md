@@ -41,6 +41,7 @@ The full-Wikipedia base model and its chat fine-tune (see Results) are on the
 
 ```sh
 python src/get_models.py      # -> data/wiki_full.safetensors, data/chat.safetensors
+python src/get_models.py shakespeare_complete_bpe1024   # or any of the small Shakespeare models on the release
 python src/serve.py           # chat with chat.safetensors, or complete text with wiki_full.safetensors
 ```
 
