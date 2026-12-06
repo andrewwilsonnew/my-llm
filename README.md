@@ -167,7 +167,7 @@ python -m pytest --cov  # with line coverage, including the scripts tests run as
 
 GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with
 coverage: a per-file table in the run's summary page and the HTML report as the `coverage-html` artifact.
-The run fails below 100% (`fail_under` in `pyproject.toml`); the README badges show main's latest
+The run fails below 99% (`fail_under` in `pyproject.toml`); the README badges show main's latest
 figures, and lines of code (non-blank) for `src/` and `tests/`.
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
