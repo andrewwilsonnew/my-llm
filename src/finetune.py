@@ -3,8 +3,8 @@ from dataclasses import asdict
 from itertools import islice
 import torch
 from chat import add_chat_tokens, fit_chats
-from common import (add_speed_args, atomic_save, cosine_schedule, data_path, load_checkpoint, make_optimizer,
-                    pick_device, speed_setup, train_step)
+from common import (add_speed_args, cosine_schedule, data_path, load_checkpoint, make_optimizer, pick_device,
+                    save_checkpoint, speed_setup, train_step)
 
 # Supervised fine-tuning (SFT) for chat: continues training a base checkpoint on conversations, with the loss only on
 # the assistant's replies. Pretraining taught the model language and facts; this teaches it the turn-taking format,
@@ -16,7 +16,7 @@ def parse_args(argv=None):
     p.add_argument("base", help="pretrained checkpoint from train.py (BPE)")
     p.add_argument("--data", default=data_path("chat_train.jsonl"), help='JSONL, one {"messages": [{"role", "content"}, ...]} per line')
     p.add_argument("--val", default=data_path("chat_val.jsonl"), help="held-out conversations, same format")
-    p.add_argument("--out", default=data_path("chat.pt"))
+    p.add_argument("--out", default=data_path("chat.safetensors"), help=".safetensors, or .pt")
     p.add_argument("--epochs", type=float, default=1.0, help="passes over the training conversations")
     p.add_argument("--max-convs", type=int, help="use only the first N training conversations (for a quick trial)")
     p.add_argument("--lr", type=float, default=1e-4)  # ~1/10 of pretraining's: adjust the model, don't overwrite it
@@ -119,8 +119,8 @@ def main(argv=None):
           f"bf16 {bf16}, compiled {fwd is not model}, on {device}")
 
     def save(step, val):
-        atomic_save({"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
-                     "chat": True, "base": os.path.basename(args.base)}, args.out)
+        save_checkpoint({"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step,
+                         "val": val, "chat": True, "base": os.path.basename(args.base)}, args.out)
 
     queue = []
     def next_batch():  # the next padded batch, starting a freshly shuffled pass when this one runs out

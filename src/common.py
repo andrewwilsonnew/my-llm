@@ -5,8 +5,8 @@ from safetensors.torch import save_file
 from model import Config, GPT
 from tokenizer import from_checkpoint
 
-# Helpers shared by the training, fine-tuning, sampling and serving scripts (and the two download scripts), so each
-# script keeps only what is specific to it.
+# Helpers shared by the training, fine-tuning, sampling and serving scripts, and the download and export scripts, so
+# each script keeps only what is specific to it.
 
 # Everything the scripts download, build and train (texts, token caches, checkpoints, chat data) lives in data/ at the
 # repo root, not beside the code. Defaults resolve there whatever directory a script is run from.
@@ -28,7 +28,10 @@ def read_checkpoint(path):
     if not path.endswith(".safetensors"):
         return torch.load(path, map_location="cpu")
     with safe_open(path, "pt") as f:
-        ckpt = {k: json.loads(v) for k, v in f.metadata().items()}
+        meta = f.metadata() or {}
+        if "cfg" not in meta:
+            raise SystemExit(f"{path} is not a my-llm checkpoint: its header has no model config")
+        ckpt = {k: json.loads(v) for k, v in meta.items()}
         ckpt["model"] = {k: f.get_tensor(k) for k in f.keys()}
     ckpt["model"]["head.weight"] = ckpt["model"]["embed.weight"]
     return ckpt
@@ -53,6 +56,11 @@ def load_checkpoint(path):
 def atomic_save(obj, path):
     torch.save(obj, path + ".part")
     os.replace(path + ".part", path)
+
+# A finished model (weights and metadata, no optimizer state) in the format its name asks for: .safetensors, the
+# default for train.py's and finetune.py's --out, or a torch .pt.
+def save_checkpoint(ckpt, path):
+    (save_safetensors if path.endswith(".safetensors") else atomic_save)(ckpt, path)
 
 # Downloads to <path>.part and renames it only when complete, so a killed run never leaves a truncated file under the
 # real name. A stall times out instead of hanging forever, and a failure is retried with backoff, resuming the .part

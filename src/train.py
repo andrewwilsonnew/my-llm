@@ -5,13 +5,14 @@ import torch
 from model import Config, GPT
 from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
 from common import (Windows, add_speed_args, atomic_save, cosine_schedule, data_path, make_optimizer, pick_device,
-                    read_checkpoint, rng_state, set_rng_state, speed_setup, train_step)
+                    read_checkpoint, rng_state, save_checkpoint, set_rng_state, speed_setup, train_step)
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("text")
     p.add_argument("steps", type=int, nargs="?", default=2500)  # on the complete works, val loss flattens by ~2,500 steps with or without dropout
-    p.add_argument("--out", default=data_path("ckpt.pt"), help="checkpoint written whenever val loss hits a new best; "
+    p.add_argument("--out", default=data_path("ckpt.safetensors"),
+                   help="checkpoint written whenever val loss hits a new best (.safetensors, or .pt); "
                    "<out>.last.pt is also written at every eval, to resume from")
     p.add_argument("--resume", help="checkpoint to continue training from (normally <out>.last.pt)")
     p.add_argument("--bpe", type=int, metavar="VOCAB", help="train a byte-level BPE tokenizer of this vocab size instead of chars")
@@ -254,9 +255,10 @@ def main(argv=None):
     def save(path, step, val, resumable=False):
         state = {"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
                  "best_val": best_val, "windows": windows.state()}
-        if resumable:
-            state |= {"opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng_state(device)}
-        atomic_save(state, path)
+        if resumable:  # .last.pt: a torch file, as it holds optimizer state
+            atomic_save(state | {"opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng_state(device)}, path)
+        else:
+            save_checkpoint(state, path)
 
     last = os.path.splitext(args.out)[0] + ".last.pt"
 

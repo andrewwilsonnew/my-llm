@@ -1,4 +1,5 @@
 import copy, importlib
+from dataclasses import asdict
 import common
 from pathlib import Path
 import pytest
@@ -8,6 +9,11 @@ from chat import ROLES
 from tokenizer import EOT, BPETokenizer
 
 SRC = Path(__file__).resolve().parent.parent / "src"
+
+# Saves a model as a .pt checkpoint the way the scripts do, with its tokenizer (if given) and any other fields.
+def save_ckpt(model, path, tok=None, step=0, val=5.0, **fields):
+    torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "step": step, "val": val,
+                **({"tokenizer": tok.state()} if tok else {}), **fields}, path)
 
 # Tiny random models and data, so the whole suite runs on a laptop CPU in seconds, with no downloads or checkpoints.
 

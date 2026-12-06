@@ -1,14 +1,12 @@
-from dataclasses import asdict
 import pytest
-import torch
+from conftest import save_ckpt
 from tokenizer import CharTokenizer
 
 # sample.py run as the user would, on tiny random checkpoints: it prints the checkpoint's step and val loss, then the
 # prompt followed by exactly --tokens generated tokens.
 
 def save(model, tok, path):
-    torch.save({"model": model.state_dict(), "cfg": asdict(model.cfg), "tokenizer": tok.state(), "step": 7,
-                "val": 4.25}, path)
+    save_ckpt(model, path, tok, step=7, val=4.25)
 
 def run_sample(run_script, *args):
     out = run_script("sample.py", *args)
@@ -31,8 +29,15 @@ def test_bpe_model_continues_prompt(run_script, tmp_path, tiny_model, bpe, flags
     assert header == "step 7, val loss 4.250"
     assert text.startswith("my dog") and len(text) > len("my dog")
 
-def test_defaults_read_data_ckpt_pt_and_start_from_newline(run_script, tmp_path, tiny_model, tiny_text):
+def test_defaults_read_data_ckpt_safetensors_and_start_from_newline(run_script, tmp_path, tiny_model, tiny_text):
+    from common import read_checkpoint, save_safetensors
     tok = CharTokenizer.train(tiny_text)
-    save(tiny_model(vocab=tok.vocab_size), tok, tmp_path / "data" / "ckpt.pt")
+    save(tiny_model(vocab=tok.vocab_size), tok, tmp_path / "c.pt")
+    save_safetensors(read_checkpoint(str(tmp_path / "c.pt")), str(tmp_path / "data" / "ckpt.safetensors"))
     _, text = run_sample(run_script, "--tokens", 5)
     assert text.startswith("\n") and len(text) == 1 + 5
+
+def test_top_k_1_always_picks_the_likeliest_token(run_script, tmp_path, tiny_model, bpe):
+    save(tiny_model(vocab=bpe.vocab_size), bpe, tmp_path / "b.pt")
+    runs = {run_sample(run_script, "b.pt", "--prompt", "the cat", "--tokens", 10, "--top-k", 1)[1] for _ in range(3)}
+    assert len(runs) == 1  # greedy: the same text every time, where top-k 50 samples differently
