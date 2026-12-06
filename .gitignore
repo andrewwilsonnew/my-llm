@@ -8,3 +8,6 @@ src/smoltalk*
 src/chat_*.jsonl
 src/runpod_logs/
 .venv/
+.coverage
+.coverage.*
+htmlcov/
