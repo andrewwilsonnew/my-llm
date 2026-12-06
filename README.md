@@ -32,8 +32,7 @@ are included; both are public domain.
 ## Usage
 
 ```sh
-uv venv --python 3.15 .venv && source .venv/bin/activate   # or python -m venv .venv
-uv pip install -r requirements-dev.txt                       # requirements.txt plus pytest, pytest-cov
+uv sync && source .venv/bin/activate   # Python 3.15 and the locked dependencies (uv.lock), including pytest
 cd src
 python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
 python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
@@ -69,7 +68,9 @@ It also strips each article's back matter: the source dataset removes citations 
 empty headings around them ("References", "External links"), external-link titles and category tags ("1923 births",
 "Living people"). Over 90% of articles end that way, ~5% of the text; left in, the model learns to write that block
 before every end-of-article. Ambiguous sections ("Bibliography", "Literature") and list-only articles are kept.
-Build the text and token cache on a cheap CPU machine, then train on a GPU:
+Build the text and token cache on a cheap CPU machine, then train on a GPU. On a Linux GPU machine (a Runpod pod), set
+up with `uv sync --no-sources`: `uv.lock` pins Linux to CPU-only torch for CI, and this resolves the CUDA build from
+PyPI instead (it rewrites `uv.lock` there; don't commit that).
 
 ```sh
 python get_wikipedia.py 100 --delete-shards       # -> wikipedia_100pct.txt (~29GB); downloads ~17GB of shards one by one
@@ -159,13 +160,13 @@ Shakespeare training run, the test suite) load `.env`, which holds only non-secr
 ## Tests
 
 ```sh
-python -m pytest        # from the repo root; pytest.ini puts src/ on the path
-python -m pytest --cov  # with line coverage, including the scripts tests run as subprocesses (.coveragerc)
+python -m pytest        # from the repo root (or uv run pytest); pyproject.toml puts src/ on the path
+python -m pytest --cov  # with line coverage, including the scripts tests run as subprocesses
 ```
 
 GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with
 coverage: a per-file table in the run's summary page and the HTML report as the `coverage-html` artifact.
-The run fails below 85% (`fail_under` in `.coveragerc`); the README badge shows main's latest figure.
+The run fails below 85% (`fail_under` in `pyproject.toml`); the README badge shows main's latest figure.
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
 models and synthetic text, with no downloads or checkpoints:
