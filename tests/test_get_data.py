@@ -1,22 +1,13 @@
-import io, json, math, os, runpy, sys
+import io, json, math, os
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-import common
-from conftest import SRC
+import get_chat_data, get_wikipedia
 from tokenizer import EOT
 
-# The data-building scripts, run in-process on tiny parquet files and text, with no network: download() is replaced by
-# a fake that writes the small file the URL would have served, and urlopen() by one that fails or answers on cue.
-
-@pytest.fixture
-def run_main(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    def run(script, *args):
-        monkeypatch.setattr(sys, "argv", [script, *map(str, args)])
-        runpy.run_path(str(SRC / script), run_name="__main__")
-        return capsys.readouterr().out
-    return run
+# The data-building scripts, through run_script on tiny parquet files and text, with no network: download() is
+# replaced by a fake that writes the small file the URL would have served, and urlopen() by one that fails or answers
+# on cue.
 
 # Fakes download(): records each URL and writes the rows serve(url) gives as the parquet file the script asked for.
 @pytest.fixture
@@ -29,7 +20,8 @@ def fake_download(monkeypatch):
             urls.append(url)
             pq.write_table(pa.Table.from_pylist(serve(url)), path)
             return path
-        monkeypatch.setattr(common, "download", download)
+        for script in (get_chat_data, get_wikipedia):
+            monkeypatch.setattr(script, "download", download)
         return urls
     return install
 
@@ -40,9 +32,9 @@ TEXT = f"{PROSE}\n\nReferences\n\nExternal links\n Official site\n\nLiving peopl
 shard_rows = lambda i, n: [{"title": f"Article {i:02d}-{j:02d}", "text": TEXT} for j in range(n)]
 entry = lambda row: f"{row['title']}\n\n{PROSE}\n{EOT}\n"
 
-def test_wikipedia_takes_a_percentage_across_shards(run_main, fake_download, tmp_path):
+def test_wikipedia_takes_a_percentage_across_shards(run_script, fake_download, tmp_path):
     urls = fake_download(lambda url: shard_rows(int(url.split("train-")[1][:5]), 10))
-    out = run_main("get_wikipedia.py", 3.6, "--delete-shards")
+    out = run_script("get_wikipedia.py", 3.6, "--delete-shards")
     # The whole is estimated as 41 copies of the first shard; 3.6% of that is ~1.5 shards here, so it reads two and
     # stops at the first article that reaches the target.
     target = int(10 * len(TEXT) * 41 * 3.6 / 100)
@@ -54,11 +46,11 @@ def test_wikipedia_takes_a_percentage_across_shards(run_main, fake_download, tmp
     assert "downloading shard 1/41" in out and f"{kept} articles from 2 shard(s)" in out
     assert sorted(p.name for p in tmp_path.iterdir()) == ["wikipedia_3.6pct.txt"]  # shards deleted, no .part left
 
-def test_wikipedia_100_percent_takes_every_article_of_every_shard(run_main, tmp_path, monkeypatch):
+def test_wikipedia_100_percent_takes_every_article_of_every_shard(run_script, tmp_path, monkeypatch):
     for i in range(41):  # already downloaded: no URL is fetched
         pq.write_table(pa.Table.from_pylist(shard_rows(i, 2)), tmp_path / f"wikipedia-{i:05d}.parquet")
-    monkeypatch.setattr(common, "download", lambda url, path, **kw: path)
-    out = run_main("get_wikipedia.py", 100)
+    monkeypatch.setattr(get_wikipedia, "download", lambda url, path, **kw: path)
+    out = run_script("get_wikipedia.py", 100)
     assert (tmp_path / "wikipedia_100pct.txt").read_text() == "".join(entry(r) for i in range(41) for r in shard_rows(i, 2))
     assert "82 articles from 41 shard(s)" in out and "downloading" not in out
     assert (tmp_path / "wikipedia-00040.parquet").exists()  # kept without --delete-shards
@@ -69,10 +61,10 @@ def chat(i):
     return {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": f"Question {i} ☃"},
                          {"role": "assistant", "content": f"Answer {i}."}]}
 
-def test_chat_data_writes_val_and_the_requested_train_shards(run_main, fake_download, tmp_path):
+def test_chat_data_writes_val_and_the_requested_train_shards(run_script, fake_download, tmp_path):
     split = lambda url: url.split("/")[-1].removesuffix(".parquet")
     urls = fake_download(lambda url: [chat(f"{split(url)}-{j}") for j in range(3)])
-    out = run_main("get_chat_data.py", 2)
+    out = run_script("get_chat_data.py", 2)
     assert [split(u) for u in urls] == ["test-00000-of-00001", "train-00000-of-00004", "train-00001-of-00004"]
     read = lambda name: [json.loads(l) for l in (tmp_path / name).read_text(encoding="utf-8").splitlines()]
     assert read("chat_val.jsonl") == [chat(f"test-00000-of-00001-{j}") for j in range(3)]
@@ -89,14 +81,14 @@ GUTENBERG = ("The Project Gutenberg eBook of The Complete Works\r\n*** START OF 
 EXPECTED = ('THE SONNETS\n\n"From fairest creatures" we desire increase--\n'
             "That thereby beauty's rose might never die...\n")
 
-def test_complete_works_from_a_local_file(run_main, tmp_path):
+def test_complete_works_from_a_local_file(run_script, tmp_path):
     (tmp_path / "pg100.txt").write_bytes(GUTENBERG.encode())
-    out = run_main("get_complete_works.py", "pg100.txt")
+    out = run_script("get_complete_works.py", "pg100.txt")
     text = (tmp_path / "shakespeare_complete.txt").read_text()
     assert text == EXPECTED and text.isascii()  # header, footer, curly quotes, dashes and CRLFs all gone
     assert f"{len(EXPECTED):,} chars" in out
 
-def test_complete_works_falls_back_to_the_mirror(run_main, tmp_path, monkeypatch):
+def test_complete_works_falls_back_to_the_mirror(run_script, tmp_path, monkeypatch):
     tried = []
     def urlopen(req, timeout):
         tried.append(req.full_url)
@@ -104,14 +96,25 @@ def test_complete_works_falls_back_to_the_mirror(run_main, tmp_path, monkeypatch
             raise OSError("HTTP Error 503: Service Unavailable")
         return io.BytesIO(GUTENBERG.encode())
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    out = run_main("get_complete_works.py")
+    out = run_script("get_complete_works.py")
     assert len(tried) == 2 and "503" in out
     assert (tmp_path / "shakespeare_complete.txt").read_text() == EXPECTED
 
-def test_complete_works_exits_when_every_mirror_fails(run_main, tmp_path, monkeypatch):
+def test_complete_works_exits_when_every_mirror_fails(run_script, tmp_path, monkeypatch):
     def urlopen(req, timeout):
         raise OSError("unreachable")
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     with pytest.raises(SystemExit, match="all mirrors failed"):
-        run_main("get_complete_works.py")
+        run_script("get_complete_works.py")
     assert not (tmp_path / "shakespeare_complete.txt").exists()
+
+# Every script still works as a command: run as __main__, its guard calls main(), which parses the command line.
+@pytest.mark.parametrize("script", ["train", "finetune", "sample", "serve", "get_wikipedia", "get_chat_data",
+                                    "get_complete_works"])
+def test_scripts_run_from_the_command_line(script, monkeypatch, capsys):
+    import runpy, sys
+    from conftest import SRC
+    monkeypatch.setattr(sys, "argv", [f"{script}.py", "--help"])
+    with pytest.raises(SystemExit) as e:
+        runpy.run_path(str(SRC / f"{script}.py"), run_name="__main__")
+    assert e.value.code == 0 and capsys.readouterr().out.startswith(f"usage: {script}.py")

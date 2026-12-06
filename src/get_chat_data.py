@@ -3,12 +3,11 @@
 # line is {"messages": [{"role": "system"|"user"|"assistant", "content": "..."}, ...]}; any file in that format works
 # with finetune.py.
 # Usage: python get_chat_data.py [train shards, 1-4, default 4]   (each train shard is ~230MB; val is the 48MB test split)
-import json, os, sys
+import argparse, json, os
 import pyarrow.parquet as pq
 from common import download
 
 URL = "https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/main/data/{}.parquet"
-n_shards = int(sys.argv[1]) if len(sys.argv) > 1 else 4
 
 def fetch(name):
     path = f"smoltalk-{name}.parquet"
@@ -27,5 +26,12 @@ def write(out, shards):
     os.rename(out + ".part", out)
     print(f"{out}: {n:,} conversations")
 
-write("chat_val.jsonl", ["test-00000-of-00001"])
-write("chat_train.jsonl", [f"train-{i:05d}-of-00004" for i in range(n_shards)])
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("shards", type=int, nargs="?", default=4, choices=range(1, 5), help="train shards, ~230MB each")
+    args = p.parse_args(argv)
+    write("chat_val.jsonl", ["test-00000-of-00001"])
+    write("chat_train.jsonl", [f"train-{i:05d}-of-00004" for i in range(args.shards)])
+
+if __name__ == "__main__":
+    main()

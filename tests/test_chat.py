@@ -86,3 +86,26 @@ def test_finetune_writes_a_result_even_if_val_never_improves(run_script, tmp_pat
     assert "\n50 train " in out and "-> saved" not in out
     ckpt = torch.load(tmp_path / "chat.pt")
     assert ckpt["chat"] and ckpt["step"] == 54
+
+# finetune.py's batching, called directly now that the script is importable.
+
+def test_batches_cover_every_example_once_with_similar_lengths_together():
+    import random
+    from finetune import batches
+    random.seed(0)
+    examples = [(torch.zeros(n), None) for n in [random.randint(5, 500) for _ in range(1000)]]
+    out = batches(examples, 8)
+    assert sorted(i for b in out for i in b) == list(range(1000))
+    spread = lambda b: max(len(examples[i][0]) for i in b) - min(len(examples[i][0]) for i in b)
+    assert sum(map(spread, out)) / len(out) < 30  # vs ~400 for random batches of lengths 5-500
+    assert batches(examples, 8, shuffle=False) == batches(examples, 8, shuffle=False)  # val batches are stable
+
+def test_collate_pads_inputs_and_masks_targets():
+    from finetune import collate
+    ids = torch.tensor([5, 6, 7, 8], dtype=torch.int32)
+    examples = [(ids, torch.tensor([-100, -100, 7, 8])), (ids[:2], torch.tensor([-100, 6]))]
+    x, y = collate(examples, [0, 1], pad=99, seq_len=256)
+    assert x.shape == y.shape == (2, 64)  # rounded up to a multiple of 64
+    assert x[0, :3].tolist() == [5, 6, 7] and x[1, :1].tolist() == [5] and (x[1, 1:] == 99).all()
+    assert y[0, :3].tolist() == [-100, 7, 8] and y[1, :1].tolist() == [6] and (y[1, 1:] == -100).all()
+    assert collate(examples, [0], pad=99, seq_len=32)[0].shape == (1, 32)  # never past the context window
