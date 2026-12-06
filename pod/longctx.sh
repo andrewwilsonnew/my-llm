@@ -21,6 +21,6 @@ py src/train.py data/wikipedia_25pct.txt 2000 --init-from data/wiki_full.safeten
 wait $chat; cat /workspace/get_chat_data.log
 step chat fine-tune at 2048
 py src/finetune.py data/wiki_long.safetensors --out data/chat_long.safetensors --batch 32 --accum 2
-step done
+step "done"
 ls -la data/*.safetensors
 touch /workspace/DONE

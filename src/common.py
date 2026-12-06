@@ -22,7 +22,7 @@ def pick_device():
 # stored as a torch .pt file (pickle) or, for sharing, as .safetensors: the weights as plain tensors, with the other
 # fields as JSON in the file's header, so loading one runs no code. The output layer's weight is the embedding's
 # (tied), so safetensors stores it once and loading ties it again. A .safetensors file has no optimizer state.
-META = ("cfg", "tokenizer", "step", "val", "best_val", "chat", "base")
+META = ("cfg", "tokenizer", "step", "val", "best_val", "chat", "base", "init_from")
 
 def read_checkpoint(path):
     if not path.endswith(".safetensors"):

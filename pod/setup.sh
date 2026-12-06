@@ -5,7 +5,7 @@
 # pins Linux to CPU-only torch for CI, and silently swaps the CUDA build back out.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-command -v uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://astral.sh/uv/install.sh | sh  # the current uv, even where the image has an older one: uv.lock needs it
 export PATH=$HOME/.local/bin:$PATH
 git log --oneline -1
 uv sync --no-sources -q  # CUDA torch from PyPI instead of the lock's CPU build (rewrites uv.lock here; never commit it)

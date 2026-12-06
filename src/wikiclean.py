@@ -1,4 +1,5 @@
 import re
+from tokenizer import EOT
 
 # The dataset strips citations and reference lists but keeps the back matter around them: section headings with
 # nothing under them ("References", "External links"), the titles of external links, and the article's category tags
@@ -37,3 +38,8 @@ def strip_tail(text):
     # A list article (places, companies, acronyms) can be all short lines; if nothing prose-like survives, the rules
     # above were cutting content, not back matter, so keep the article as it was.
     return "\n".join(lines).rstrip() if any(is_prose(l) for l in lines) else text.strip()
+
+# One article as the training text holds it: the title as a heading, the body without its back matter, and EOT on its
+# own line. get_wikipedia.py writes articles this way, and evaluate.py rebuilds them the same way from the shards.
+def format_article(title, text):
+    return f"{title}\n\n{strip_tail(text)}\n{EOT}\n"
