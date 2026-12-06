@@ -15,6 +15,7 @@ class Config:
     n_kv_heads: int | None = None  # key/value heads, shared by groups of query heads (GQA); None = n_heads, plain multi-head
     ffn_mult: float = 8 / 3   # SwiGLU hidden = 8/3 * d_model so its 3 matrices cost the same as a classic 4x MLP's 2; 405B uses 3.25
     dropout: float = 0.0      # fraction of activations zeroed during training to stop memorisation; big pretraining runs use 0
+    rope_base: float = 10000.0  # RoPE's base frequency; extend_context raises it to stretch a trained model's window
 
 # Rescales each token's vector to unit RMS, then applies a learned per-dimension gain.
 # Keeps activations at a steady size through deep stacks; cheaper than LayerNorm (no mean subtraction or bias).
@@ -135,9 +136,25 @@ class GPT(nn.Module):
         for b in self.blocks:
             for w in (b.attn.out.weight, b.ffn.w2.weight):
                 nn.init.normal_(w, std=0.02 / math.sqrt(2 * cfg.n_layers))
-        cos, sin = rope_tables(cfg.d_model // cfg.n_heads, cfg.seq_len)
+        cos, sin = rope_tables(cfg.d_model // cfg.n_heads, cfg.seq_len, cfg.rope_base)
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
+
+    # Lets a trained model take seq_len tokens of context, more than it was trained on, without retraining ("NTK-aware"
+    # RoPE scaling). Positions past the trained window would give each RoPE pair angles it never saw, and the output
+    # falls apart (measured on the Wikipedia model at 2,048: loss 3.75 and 5.80 on tokens 1,024-1,535 and 1,536-2,047,
+    # against 2.91 inside the window). Raising the base by s^(d/(d-2)), for a window s times longer, slows the slow,
+    # coarse-position pairs by about s, so they stay in their trained range, while the fast pairs, which encode nearby
+    # order, barely change. That gave 2.97 and 3.06 there, and the first 1,024 tokens lost only ~0.01. The model doesn't
+    # get better with the extra context, as one trained at that length would; it just keeps working.
+    def extend_context(self, seq_len):
+        if seq_len <= self.cfg.seq_len:
+            return
+        hd = self.cfg.d_model // self.cfg.n_heads
+        self.cfg.rope_base *= (seq_len / self.cfg.seq_len) ** (hd / (hd - 2))
+        self.cfg.seq_len = seq_len
+        cos, sin = rope_tables(hd, seq_len, self.cfg.rope_base)
+        self.cos, self.sin = cos.to(self.cos.device), sin.to(self.sin.device)
 
     # idx: (B, T) token ids. Returns logits (B, T, vocab), a score for every possible next token at every
     # position, and, if targets are given, the mean cross-entropy loss: -ln(probability of the true next token).

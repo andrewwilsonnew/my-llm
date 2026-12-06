@@ -15,6 +15,10 @@ def parse_args(argv=None):
                    help="checkpoint written whenever val loss hits a new best (.safetensors, or .pt); "
                    "<out>.last.pt is also written at every eval, to resume from")
     p.add_argument("--resume", help="checkpoint to continue training from (normally <out>.last.pt)")
+    p.add_argument("--init-from", metavar="CKPT",
+                   help="start a new run from this model's weights and tokenizer, with a fresh optimizer and schedule; "
+                        "a longer --seq-len stretches its context (RoPE scaling) for the run to train into. The "
+                        "model-shape flags are ignored")
     p.add_argument("--bpe", type=int, metavar="VOCAB", help="train a byte-level BPE tokenizer of this vocab size instead of chars")
     p.add_argument("--d-model", type=int, default=384)
     p.add_argument("--layers", type=int, default=6)
@@ -180,10 +184,14 @@ class Corpus:
 def main(argv=None):
     args = parse_args(argv)
     torch.manual_seed(args.seed)  # the same command gives the same run: initial weights, dropout
+    if args.resume and args.init_from:
+        raise SystemExit("--resume continues a run; --init-from starts a new one from a model's weights: pick one")
     ckpt = read_checkpoint(args.resume) if args.resume else None
     if ckpt and "opt" not in ckpt:
         raise SystemExit(f"{args.resume} has no optimizer state: resume from the <out>.last.pt checkpoint, which does")
-    corpus = Corpus(args.text, args.val_frac, args.bpe, args.bpe_chars, from_checkpoint(ckpt) if ckpt else None)
+    init = read_checkpoint(args.init_from) if args.init_from else None
+    source = ckpt or init  # either way the run keeps that model's tokenizer, so its ids mean the same tokens
+    corpus = Corpus(args.text, args.val_frac, args.bpe, args.bpe_chars, from_checkpoint(source) if source else None)
     tok, meta, train_data, val_data = corpus.load()
     n_train, n_val = len(train_data), len(val_data)
     if not n_val:
@@ -193,11 +201,21 @@ def main(argv=None):
     if args.tokenize_only:
         return
 
-    cfg = Config(**ckpt["cfg"]) if ckpt else Config(vocab_size=tok.vocab_size, seq_len=args.seq_len,
-                                                     d_model=args.d_model, n_layers=args.layers, n_heads=args.heads,
-                                                     n_kv_heads=args.kv_heads, dropout=args.dropout)
+    if ckpt:
+        cfg = Config(**ckpt["cfg"])
+    elif init:
+        cfg = Config(**{**init["cfg"], "dropout": args.dropout})
+    else:
+        cfg = Config(vocab_size=tok.vocab_size, seq_len=args.seq_len, d_model=args.d_model, n_layers=args.layers,
+                     n_heads=args.heads, n_kv_heads=args.kv_heads, dropout=args.dropout)
     device = pick_device()
-    model = GPT(cfg).to(device)
+    model = GPT(cfg)
+    if init:
+        model.load_state_dict(init["model"])
+        trained = cfg.seq_len
+        model.extend_context(args.seq_len)  # cfg is model.cfg: the run and its checkpoints use the new window
+        print(f"initialised from {args.init_from}: context {trained} -> {cfg.seq_len}, RoPE base {cfg.rope_base:,.0f}")
+    model.to(device)
     print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M params on {device}")
 
     # Warmup is 200 steps, or a tenth of a shorter run, so a short run still reaches the peak LR.
