@@ -1,7 +1,7 @@
 import pytest
 import torch
 from chat import ROLES, add_chat_tokens, encode_chat, fit_chat, fit_chats
-from tokenizer import EOT, CharTokenizer
+from tokenizer import CharTokenizer
 
 # 3. The chat template, loss mask, truncation and vocab growth.
 
@@ -17,7 +17,7 @@ def test_template_and_mask(chat_tok):
     assert decode(chat_tok, ids) == ("<|system|>\nBe brief.\n<|user|>\nWhat is 2+2?\n<|assistant|>\n4.<|endoftext|>"
                                      "<|user|>\nAnd 3+3?\n<|assistant|>\n6.<|endoftext|>")
     # Only the assistant's words and its closing EOT are trained on; never the user, system or role markers.
-    assert decode(chat_tok, [i for i, k in zip(ids, mask) if k]) == "4.<|endoftext|>6.<|endoftext|>"
+    assert decode(chat_tok, [i for i, k in zip(ids, mask, strict=True) if k]) == "4.<|endoftext|>6.<|endoftext|>"
 
 def test_generation_prompt_ends_with_assistant_cue(chat_tok):
     ids, mask = encode_chat(chat_tok, CONVO[:4], generation_prompt=True)
@@ -109,3 +109,19 @@ def test_collate_pads_inputs_and_masks_targets():
     assert x[0, :3].tolist() == [5, 6, 7] and x[1, :1].tolist() == [5] and (x[1, 1:] == 99).all()
     assert y[0, :3].tolist() == [-100, 7, 8] and y[1, :1].tolist() == [6] and (y[1, 1:] == -100).all()
     assert collate(examples, [0], pad=99, seq_len=32)[0].shape == (1, 32)  # never past the context window
+
+def test_finetune_with_the_same_seed_gives_the_same_model(run_script, tmp_path, tiny_model, bpe):
+    import json
+    from dataclasses import asdict
+    m = tiny_model(vocab=bpe.vocab_size, seq_len=64)
+    torch.save({"model": m.state_dict(), "cfg": asdict(m.cfg), "tokenizer": bpe.state(), "step": 0, "val": 5.0},
+               tmp_path / "base.pt")
+    rows = [{"messages": [{"role": "user", "content": f"the cat {i}"}, {"role": "assistant", "content": "a dog ran"}]}
+            for i in range(24)]
+    (tmp_path / "d.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    for out in ("a.pt", "b.pt"):
+        run_script("finetune.py", "base.pt", "--data", "d.jsonl", "--val", "d.jsonl", "--batch", 8, "--out", out)
+    a, b = (torch.load(tmp_path / f)["model"] for f in ("a.pt", "b.pt"))
+    # Same new role-token rows, batch order and updates. Exact on CPU; Apple GPU kernels vary by ~1e-8 between runs,
+    # while an unseeded run differs by far more.
+    assert all(torch.allclose(a[k], b[k], rtol=0, atol=1e-6) for k in a)

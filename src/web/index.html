@@ -87,7 +87,7 @@ let controller = null, messages = [], device = "";
 async function init() {
   const r = await fetch("/api/checkpoints").then(r => r.json());
   device = r.device;
-  $("ckpt").innerHTML = r.checkpoints.map(c => `<option>${c}</option>`).join("");
+  $("ckpt").replaceChildren(...r.checkpoints.map(c => new Option(c)));  // names as text, never as HTML
   $("status").textContent = `device: ${device}`;
   showInfo();
 }

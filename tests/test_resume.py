@@ -1,3 +1,5 @@
+import re
+import pytest
 import torch
 from model import Config, GPT
 
@@ -46,3 +48,40 @@ def test_progress_line_every_100_steps_between_evals(run_script, tmp_path, tiny_
     lines = out.splitlines()
     assert any(l.startswith("100 train ") and " val " not in l for l in lines)  # evals are at 0, 250, ... and the end
     assert any(l.startswith("101 train ") and " val " in l for l in lines)
+
+# Review fixes: seeded runs, lean best checkpoints, and clear errors for texts too small to train on.
+
+def losses(out):  # (step, train loss, val loss) from each eval line
+    return [tuple(line.split()[i] for i in (0, 2, 4)) for line in out.splitlines() if re.match(r"\d+ train .* val ", line)]
+
+def test_the_same_command_gives_the_same_run(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    runs = [losses(run_script("train.py", "t.txt", 12, *TINY, "--dropout", 0.1, "--out", f"{n}.pt")) for n in "ab"]
+    assert runs[0] == runs[1] and len(runs[0]) == 2  # evals at steps 0 and 11: identical weights, dropout and data
+    other = losses(run_script("train.py", "t.txt", 12, *TINY, "--dropout", 0.1, "--seed", 1, "--out", "c.pt"))
+    assert other != runs[0]
+
+def test_best_checkpoint_has_no_optimizer_state_and_cannot_be_resumed(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    run_script("train.py", "t.txt", 5, *TINY, "--out", "t.pt")
+    best, last = torch.load(tmp_path / "t.pt"), torch.load(tmp_path / "t.last.pt")
+    assert "opt" not in best and "sched" not in best and {"opt", "sched"} <= last.keys()
+    assert (tmp_path / "t.pt").stat().st_size < (tmp_path / "t.last.pt").stat().st_size / 2
+    with pytest.raises(SystemExit, match="resume from the <out>.last.pt"):
+        run_script("train.py", "t.txt", 10, "--resume", "t.pt")
+
+def test_short_val_text_is_a_clear_error(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    with pytest.raises(SystemExit, match="val text too short"):
+        run_script("train.py", "t.txt", 5, *TINY[:-6], "--seq-len", 2000, "--batch", 1, "--val-frac", 0.05)
+
+def test_no_val_documents_is_a_clear_error(run_script, tmp_path):
+    from tokenizer import EOT
+    (tmp_path / "d.txt").write_text("".join(f"Document {i} about cats.\n{EOT}\n" for i in range(5)))
+    with pytest.raises(SystemExit, match="no validation tokens"):  # every 10th document is val; there are only 5
+        run_script("train.py", "d.txt", "--tokenize-only")
+
+def test_short_train_text_is_a_clear_error(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    with pytest.raises(SystemExit, match="train text too short for --batch 100000"):
+        run_script("train.py", "t.txt", 5, *TINY[:-4], "--batch", 100000)
