@@ -11,7 +11,9 @@ the pod through the Runpod MCP tools (load the `runpod:runpod-mcp` skill first; 
 `exec-pod`, which needs no SSH.
 
 The job itself is a script in `pod/`: `setup.sh` (uv, CUDA torch), `watchdog.sh` (self-stop), and one script per run,
-e.g. `longctx.sh`. A new run gets a new script beside it, built from `setup.sh` and the commands in the README.
+e.g. `longctx.sh`. A new run gets a new script beside it, built from `setup.sh` and the commands in the README. A job
+script starts every download it needs right after `setup.sh`, in the background, and `wait`s for each just before
+its first use: the GPU bills while it idles on a download.
 
 ## Steps
 

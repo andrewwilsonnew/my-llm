@@ -10,15 +10,15 @@ export PATH=$HOME/.local/bin:$PATH
 py() { uv run --no-sync python "$@"; }
 step setup
 pod/setup.sh
-step base model from the release
-py src/get_models.py wiki_full
-step a quarter of Wikipedia
+step downloads: the base model and chat data in the background, a quarter of Wikipedia meanwhile
+py src/get_models.py wiki_full > /workspace/get_models.log 2>&1 & models=$!
+py src/get_chat_data.py > /workspace/get_chat_data.log 2>&1 & chat=$!
 py src/get_wikipedia.py 25 --delete-shards
+wait $models; cat /workspace/get_models.log  # under set -e, a failed download stops the script here
 step long-context training at 2048
 py src/train.py data/wikipedia_25pct.txt 2000 --init-from data/wiki_full.safetensors --seq-len 2048 --batch 16 \
     --accum 16 --lr 2e-4 --dropout 0 --val-frac 0.005 --out data/wiki_long.safetensors
-step chat data
-py src/get_chat_data.py
+wait $chat; cat /workspace/get_chat_data.log
 step chat fine-tune at 2048
 py src/finetune.py data/wiki_long.safetensors --out data/chat_long.safetensors --batch 32 --accum 2
 step done
