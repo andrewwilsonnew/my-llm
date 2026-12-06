@@ -65,3 +65,16 @@ def test_keeps_closing_prose_that_mentions_category_words():
                 "It was one of several 1880s establishments in the county."]:
         assert strip_tail(f"{PROSE}\n\n{end}") == f"{PROSE}\n\n{end}"
     assert strip_tail(f"{PROSE}\n\nPeople from Bristol\nAlumni of Trinity College, Cambridge") == PROSE
+
+# 8. --bpe-chars samples pieces spread through the text, not its start (Wikipedia's start is its oldest articles).
+
+def test_bpe_sample_is_spread_through_the_text(run_script, tmp_path):
+    # Two halves with no letters in common, ~10MB so a 4M+1-char sample takes two 4M-char pieces (one per half).
+    # Taking the first 4M chars would see only the first half, and learn no merges from the second.
+    first, second = "the cat sat on a mat\n", "quv kyz jwq zox yuk\n"
+    (tmp_path / "t.txt").write_text(first * (4_400_000 // len(first)) + second * (5_600_000 // len(second)))
+    run_script("train.py", "t.txt", "--bpe", 300, "--bpe-chars", (1 << 22) + 1, "--tokenize-only")
+    [meta] = [json.loads(p.read_text()) for p in tmp_path.glob("*.tokens.json")]
+    merged = [t.lstrip("Ġ") for t in from_checkpoint({"tokenizer": meta["tokenizer"]}).tok.get_vocab() if len(t) > 1]
+    learned = lambda letters: [t for t in merged if t and set(t) <= set(letters)]
+    assert learned("thecasonm") and learned("quvkyzjwox")
