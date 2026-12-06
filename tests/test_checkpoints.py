@@ -37,14 +37,17 @@ def test_a_safetensors_checkpoint_cannot_be_resumed(run_script, tmp_path, tiny_m
     with pytest.raises(SystemExit, match="resume from the <out>.last.pt"):
         run_script("train.py", "t.txt", 5, "--resume", "m.safetensors")
 
-def test_serve_lists_both_formats_from_data(tmp_path, monkeypatch):
-    for name in ("a.pt", "b.safetensors", "notes.txt"):
+def test_serve_lists_both_formats_from_data_but_not_last_pt(tmp_path, monkeypatch):
+    for name in ("a.pt", "b.safetensors", "b.last.pt", "notes.txt"):
         (tmp_path / name).touch()
     monkeypatch.setattr(common, "DATA", str(tmp_path))
     monkeypatch.setattr(serve, "CKPTS", {})
     monkeypatch.setattr(serve, "ThreadingHTTPServer", lambda *a: type("NoServer", (), {"serve_forever": lambda s: None})())
     serve.main([])
     assert list(serve.CKPTS) == ["a.pt", "b.safetensors"]
+    monkeypatch.setattr(serve, "CKPTS", {})
+    serve.main([str(tmp_path / "b.last.pt")])  # still offered when named
+    assert list(serve.CKPTS) == ["b.last.pt"]
 
 # get_models.py against a fake release: each URL serves FILES[name], and SHA256 holds those bytes' hashes.
 FILES = {"wiki_full": b"w" * 1000, "chat": b"c" * 1000, "shakespeare_complete_bpe1024": b"s" * 1000}
