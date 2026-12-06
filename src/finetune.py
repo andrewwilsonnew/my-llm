@@ -99,7 +99,7 @@ def val_loss():
     with autocast():
         loss = sum(fwd(*collate(val_set, b), sparse_targets=True)[1].item() for b in val_batches) / len(val_batches)
     model.train()
-    if device == "mps":
+    if device == "mps":  # pragma: no cover  (Apple GPUs only; CI runs on Linux)
         torch.mps.empty_cache()  # eval's batch shapes would otherwise stay cached on top of training's
     return loss
 
