@@ -177,6 +177,7 @@ models and synthetic text, with no downloads or checkpoints:
 - the window sampler covers each window once per pass and resumes in order
 - back-matter stripping keeps real content (bibliographies, list-only articles)
 - `train.py` holds out every Nth document for val, and resumes from `.last.pt` and from old-format checkpoints
+- `sample.py` prints the checkpoint's step and val loss, then the prompt and exactly `--tokens` more tokens
 - the web server: every endpoint over HTTP with tiny base and chat checkpoints, bad requests rejected, and its
   streaming stops at end-of-text or a new user turn and never sends half a multi-byte character
 
