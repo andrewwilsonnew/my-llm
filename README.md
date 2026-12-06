@@ -220,6 +220,9 @@ Defaults (d_model 384, 6 layers, 6 heads, ~10.6M params plus embeddings, dropout
 | Complete works | BPE 1,024 | **1.853** |
 | 1% Wikipedia (stopped at step 750 of 7,000) | BPE 32,768, dropout 0 | 1.869 |
 
+Their checkpoints keep only the weights (the optimizer state was stripped), so they sample and serve but can't be
+resumed.
+
 Without dropout the Tiny Shakespeare model memorises: train loss falls to 0.09 while val loss rises to 4.0.
 A 57M-parameter model (d768, 8 layers) on the complete works overfit after ~1,500 steps (best 1.901 bits/char).
 The Wikipedia trial was run when the whole corpus was held in memory, which needed more than 16GB of RAM. Now that it
@@ -240,6 +243,7 @@ same 524K tokens per step) and "Chat fine-tuning".
 | Training | 8,292 steps of 524,288 tokens = one pass; bf16 + `torch.compile`; ~1.0 s/step, ~520K tokens/s |
 | Time and cost | data prep 44 min (on the GPU pod; no CPU pod was free), training 2h17m; $13.34 in all |
 | Val loss | 10.46 at step 0, 3.74 at 500, 2.96 at 3,500, **2.782** at the end: **0.955 bits/char** |
+| Checkpoints kept | `wiki_full.pt` (the final weights, best val) and `chat.pt`; the resumable `wiki_full.last.pt` (1.2GB, with optimizer state) was deleted, so training this model further means a new run |
 
 Val loss was still falling slightly at the end, as the learning rate decayed. The model writes fluent, encyclopedic
 text whose facts are often invented ("The Eiffel Tower is a long high tower on the western shore of the island of
@@ -257,8 +261,8 @@ Chat fine-tuning on smol-smoltalk:
 
 The chat model takes turns, answers in an assistant's voice ("The capital of France is Paris. Paris is a city known
 for its historical landmarks...") and ends its replies, but its facts are no better than the base model's.
-Encoding the conversations one message at a time in Python took longer than the training; batching it across cores
-is the obvious speed-up for a rerun.
+Encoding the conversations one message at a time in Python took longer than the training. `finetune.py` now encodes
+them in batches across all cores, ~2.5x faster with identical output (measured since, not on this run).
 
 On the M5 MacBook (16GB) the same model trains at ~2,500 tokens/s (bf16 on MPS): about 31 days for the pretraining
 and ~1.5-2 days for the fine-tune, against 2h17m and 13.5 min on the H100.
