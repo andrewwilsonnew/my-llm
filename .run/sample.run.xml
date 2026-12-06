@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="sample (wiki_full.pt)" type="PythonConfigurationType" factoryName="Python">
+  <configuration default="false" name="sample (wiki_full)" type="PythonConfigurationType" factoryName="Python">
     <module name="my-llm" />
     <option name="ENV_FILES" value="$PROJECT_DIR$/.env" />
     <option name="INTERPRETER_OPTIONS" value="" />
@@ -11,7 +11,7 @@
     <option name="ADD_CONTENT_ROOTS" value="true" />
     <option name="ADD_SOURCE_ROOTS" value="true" />
     <option name="SCRIPT_NAME" value="$PROJECT_DIR$/src/sample.py" />
-    <option name="PARAMETERS" value='data/wiki_full.pt --prompt "The history of" --tokens 200 --repetition-penalty 1.1' />
+    <option name="PARAMETERS" value='data/wiki_full.safetensors --prompt "The history of" --tokens 200 --repetition-penalty 1.1' />
     <option name="SHOW_COMMAND_LINE" value="false" />
     <option name="EMULATE_TERMINAL" value="false" />
     <option name="MODULE_MODE" value="false" />
