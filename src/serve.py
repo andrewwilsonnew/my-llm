@@ -128,11 +128,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in data/)")
+    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args(argv)
-    CKPTS.update({os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(data_path("*.pt"))))})
+    found = sorted(glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors")))
+    CKPTS.update({os.path.basename(c): c for c in (args.ckpts or found)})
     if not CKPTS:
         raise SystemExit("no checkpoints found; train one with train.py or pass paths")
     print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)

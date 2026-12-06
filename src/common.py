@@ -1,5 +1,7 @@
-import argparse, math, os, shutil, time, urllib.error, urllib.request
+import argparse, json, math, os, shutil, time, urllib.error, urllib.request
 import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
 from model import Config, GPT
 from tokenizer import from_checkpoint
 
@@ -16,10 +18,33 @@ def data_path(name):
 def pick_device():
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 
+# A checkpoint is a dict: "model" (the state dict), "cfg", "tokenizer", "step", "val", and others by script. It is
+# stored as a torch .pt file (pickle) or, for sharing, as .safetensors: the weights as plain tensors, with the other
+# fields as JSON in the file's header, so loading one runs no code. The output layer's weight is the embedding's
+# (tied), so safetensors stores it once and loading ties it again. A .safetensors file has no optimizer state.
+META = ("cfg", "tokenizer", "step", "val", "best_val", "chat", "base")
+
+def read_checkpoint(path):
+    if not path.endswith(".safetensors"):
+        return torch.load(path, map_location="cpu")
+    with safe_open(path, "pt") as f:
+        ckpt = {k: json.loads(v) for k, v in f.metadata().items()}
+        ckpt["model"] = {k: f.get_tensor(k) for k in f.keys()}
+    ckpt["model"]["head.weight"] = ckpt["model"]["embed.weight"]
+    return ckpt
+
+def save_safetensors(ckpt, path):
+    weights = ckpt["model"]
+    assert torch.equal(weights["head.weight"], weights["embed.weight"]), "expected tied embedding and output weights"
+    meta = {k: ckpt[k] for k in META if k in ckpt} | {"tokenizer": from_checkpoint(ckpt).state()}  # old "chars" too
+    save_file({k: v.contiguous() for k, v in weights.items() if k != "head.weight"}, path + ".part",
+              metadata={k: json.dumps(v) for k, v in meta.items()})
+    os.replace(path + ".part", path)
+
 # Rebuilds the model and tokenizer a checkpoint holds, on the CPU (move the model with .to(device) after any changes,
 # such as finetune.py growing the vocab). Returns the raw checkpoint too, for its step, val and other fields.
 def load_checkpoint(path):
-    ckpt = torch.load(path, map_location="cpu")
+    ckpt = read_checkpoint(path)
     model = GPT(Config(**ckpt["cfg"]))
     model.load_state_dict(ckpt["model"])
     return model, from_checkpoint(ckpt), ckpt

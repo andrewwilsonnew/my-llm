@@ -10,6 +10,7 @@ dependencies = [
     "tokenizers>=0.23",
     "pyarrow>=26",  # only for src/get_wikipedia.py
     "numpy>=2.5.5",  # not used directly: without it torch warns "Failed to initialize NumPy" on every run
+    "safetensors>=0.8.0",
 ]
 
 [dependency-groups]

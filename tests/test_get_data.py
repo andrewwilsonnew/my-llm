@@ -109,7 +109,7 @@ def test_complete_works_exits_when_every_mirror_fails(run_script, tmp_path, monk
     assert not (tmp_path / "data" / "shakespeare_complete.txt").exists()
 
 # Every script still works as a command: run as __main__, its guard calls main(), which parses the command line.
-@pytest.mark.parametrize("script", ["train", "finetune", "sample", "serve", "get_wikipedia", "get_chat_data",
+@pytest.mark.parametrize("script", ["train", "finetune", "sample", "serve", "export", "get_models", "get_wikipedia", "get_chat_data",
                                     "get_complete_works"])
 def test_scripts_run_from_the_command_line(script, monkeypatch, capsys):
     import runpy, sys
