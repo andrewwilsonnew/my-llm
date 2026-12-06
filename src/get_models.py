@@ -7,7 +7,8 @@ from common import data_path, download
 
 RELEASE = "https://github.com/andrewwilsonnew/my-llm/releases/download/models-v1/{}.safetensors"
 MODELS = ["wiki_full", "chat"]  # the default
-SHAKESPEARE = ["ckpt", "ckpt_nodropout", "ckpt_bpe1024", "ckpt_complete_char", "ckpt_complete_bpe1024"]
+SHAKESPEARE = ["tiny_shakespeare_char", "tiny_shakespeare_char_nodropout", "tiny_shakespeare_bpe1024",
+               "shakespeare_complete_char", "shakespeare_complete_bpe1024"]
 
 def main(argv=None):
     p = argparse.ArgumentParser()
