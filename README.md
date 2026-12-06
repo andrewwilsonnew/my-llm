@@ -27,20 +27,21 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 
-`src/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `src/shakespeare_complete.txt` (complete works, 5.4MB)
-are included; both are public domain.
+`data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
+are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
+(gitignored apart from those two texts), whatever directory they are run from: checkpoints default to `data/`,
+`serve.py` lists `data/*.pt`, and the download scripts write there. A token cache goes beside its text.
 
 ## Usage
 
 ```sh
 uv sync && source .venv/bin/activate   # Python 3.15 and the locked dependencies (uv.lock), including pytest
-cd src
-python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
-python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
-python sample.py bpe.pt --prompt "ROMEO:" --tokens 300
-python serve.py                                                    # web UI at http://127.0.0.1:8000 for every *.pt in src/
-python get_wikipedia.py 1                                          # -> wikipedia_1pct.txt (downloads a 420MB shard)
-python train.py wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out wiki.pt
+python src/train.py data/shakespeare.txt                           # char model, 2,500 steps -> data/ckpt.pt
+python src/train.py data/shakespeare_complete.txt --bpe 1024 --out data/bpe.pt   # byte-level BPE, 1,024-token vocab
+python src/sample.py data/bpe.pt --prompt "ROMEO:" --tokens 300
+python src/serve.py                                               # web UI at http://127.0.0.1:8000 for data/*.pt
+python src/get_wikipedia.py 1                                     # -> data/wikipedia_1pct.txt (downloads a 420MB shard)
+python src/train.py data/wikipedia_1pct.txt 7000 --bpe 32768 --dropout 0 --out data/wiki.pt
 ```
 
 The first run on a text tokenizes it in 4M-character chunks and caches the result beside it:
@@ -78,10 +79,11 @@ up with `uv sync --no-sources`: `uv.lock` pins Linux to CPU-only torch for CI, a
 PyPI instead (it rewrites `uv.lock` there; don't commit that).
 
 ```sh
-python get_wikipedia.py 100 --delete-shards       # -> wikipedia_100pct.txt (~29GB); downloads ~17GB of shards one by one
-python train.py wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --tokenize-only  # ~13GB cache
-python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --dropout 0 \
-    --d-model 768 --layers 12 --heads 12 --kv-heads 4 --seq-len 1024 --lr 6e-4 --batch 16 --accum 32 --out wiki_full.pt
+python src/get_wikipedia.py 100 --delete-shards   # -> data/wikipedia_100pct.txt (~29GB); ~17GB of shards one by one
+python src/train.py data/wikipedia_100pct.txt --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --tokenize-only
+python src/train.py data/wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --val-frac 0.005 --dropout 0 \
+    --d-model 768 --layers 12 --heads 12 --kv-heads 4 --seq-len 1024 --lr 6e-4 --batch 16 --accum 32 \
+    --out data/wiki_full.pt
 ```
 
 - `--bpe-chars` trains the tokenizer on a 500M-char sample, taken as 4M-char pieces spread evenly through the file;
@@ -97,8 +99,8 @@ python train.py wikipedia_100pct.txt 13000 --bpe 32768 --bpe-chars 500000000 --v
   sample of the whole corpus, not its newest articles. Other texts (Shakespeare) still hold out the tail.
 - `--kv-heads 4` shares each key/value head among 3 query heads: ~9.4M fewer of the 110M params, and a 3x smaller
   KV cache when generating.
-- Keep the text, token cache and checkpoints on a network volume, so they outlive the pod. If the pod dies, resume
-  with `--resume wiki_full.last.pt` and the same flags.
+- Keep the text, token cache and checkpoints on a network volume, so they outlive the pod: make `data/` a symlink
+  to a folder on the volume. If the pod dies, resume with `--resume data/wiki_full.last.pt` and the same flags.
 
 ## Chat fine-tuning
 
@@ -108,9 +110,9 @@ than carry on the user's text, and to end its reply. It changes how the model ta
 model's facts stay as unreliable as they were.
 
 ```sh
-python get_chat_data.py                     # -> chat_train.jsonl (~460K conversations), chat_val.jsonl; ~970MB download
-python finetune.py wiki_full.pt --out chat.pt
-python serve.py chat.pt                     # the page shows a chat view for chat checkpoints
+python src/get_chat_data.py                 # -> data/chat_train.jsonl (~460K conversations), data/chat_val.jsonl; ~970MB
+python src/finetune.py data/wiki_full.pt    # -> data/chat.pt
+python src/serve.py data/chat.pt            # the page shows a chat view for chat checkpoints
 ```
 
 - The template adds `<|system|>`, `<|user|>` and `<|assistant|>` as special tokens (and `<|endoftext|>` if the base
@@ -131,7 +133,7 @@ went from 5.94 to 4.43 val loss on assistant replies in 4 minutes. It learned th
 
 ## Web UI
 
-`python serve.py` (from `src/`) serves a page for sampling from trained checkpoints at http://127.0.0.1:8000. It uses
+`python src/serve.py` serves a page for sampling from trained checkpoints at http://127.0.0.1:8000. It uses
 only the standard library on top of torch. Pick a checkpoint (its tokenizer, size, step and val loss are shown), type
 a prompt, set tokens, temperature and top-k, and the text streams in as it is generated; Stop cancels mid-run.
 A chat checkpoint from `finetune.py` gets a Chat view (with an optional system prompt) as well as Complete.
@@ -141,8 +143,8 @@ Wikipedia base model 28% of generated 3-token sequences were repeats at 1.0, 2.9
 15.4%, 2.5%, 1.1%), averaged over 3 prompts x 3 seeds. Much higher starts avoiding words an answer needs.
 
 ```sh
-python serve.py                         # every *.pt in src/
-python serve.py bpe.pt wiki.pt --port 9000
+python src/serve.py                                   # every *.pt in data/
+python src/serve.py data/bpe.pt data/wiki.pt --port 9000
 ```
 
 - One generation runs at a time and one checkpoint is kept loaded; switching reloads it from disk.
@@ -156,8 +158,8 @@ python serve.py bpe.pt wiki.pt --port 9000
 ## IntelliJ IDEA / PyCharm
 
 The project is set up as a Python module: `src/` is the sources root (so `from model import GPT` resolves), `tests/`
-the test root with pytest as the runner, and the big data files (`*.pt`, parquet shards, token caches, the Wikipedia
-text) are excluded from indexing. Its interpreter is named `uv (my-llm)` and points at `.venv`; on a new machine, create
+the test root with pytest as the runner, and `data/` (and any stray `*.pt`, parquet shards or token caches) is
+excluded from indexing. Its interpreter is named `uv (my-llm)` and points at `.venv`; on a new machine, create
 the venv (see Usage), then add it once in Settings > Project > Python Interpreter > Add Interpreter > Add Local
 Interpreter > Select existing, `.venv/bin/python`. Shared run configurations in `.run/` (serve, sample, a quick
 Shakespeare training run, the test suite) load `.env`, which holds only non-secret settings.

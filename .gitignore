@@ -1,12 +1,12 @@
 __pycache__/
+# Everything runs make (checkpoints, token caches, downloads, logs) goes in data/; only the two texts are tracked.
+data/*
+!data/shakespeare.txt
+!data/shakespeare_complete.txt
 *.pt
-src/wikipedia*
+*.part
 *.tokens.bin
 *.tokens.json
-*.part
-src/smoltalk*
-src/chat_*.jsonl
-src/runpod_logs/
 .venv/
 .coverage
 .coverage.*

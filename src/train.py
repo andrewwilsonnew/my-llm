@@ -4,14 +4,14 @@ from dataclasses import asdict
 import torch
 from model import Config, GPT
 from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
-from common import (Windows, add_speed_args, atomic_save, cosine_schedule, make_optimizer, pick_device, rng_state,
-                    set_rng_state, speed_setup, train_step)
+from common import (Windows, add_speed_args, atomic_save, cosine_schedule, data_path, make_optimizer, pick_device,
+                    rng_state, set_rng_state, speed_setup, train_step)
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("text")
     p.add_argument("steps", type=int, nargs="?", default=2500)  # on the complete works, val loss flattens by ~2,500 steps with or without dropout
-    p.add_argument("--out", default="ckpt.pt", help="checkpoint written whenever val loss hits a new best; "
+    p.add_argument("--out", default=data_path("ckpt.pt"), help="checkpoint written whenever val loss hits a new best; "
                    "<out>.last.pt is also written at every eval, to resume from")
     p.add_argument("--resume", help="checkpoint to continue training from (normally <out>.last.pt)")
     p.add_argument("--bpe", type=int, metavar="VOCAB", help="train a byte-level BPE tokenizer of this vocab size instead of chars")

@@ -1,4 +1,4 @@
-# Builds wikipedia_<percent>pct.txt: the first <percent>% (by characters) of English Wikipedia, from the cleaned
+# Builds data/wikipedia_<percent>pct.txt: the first <percent>% (by characters) of English Wikipedia, from the cleaned
 # plain-text Hugging Face dataset wikimedia/wikipedia (20231101.en, 41 parquet shards, ~6.4M articles, markup stripped).
 # Shards are downloaded only as far as the target needs: 1% fits in the first, 100% takes all 41 (~17GB of parquet,
 # ~29GB of text out). --delete-shards removes each shard once it has been read, to save disk on a pod.
@@ -7,14 +7,14 @@ import argparse, os
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from tokenizer import EOT
-from common import download
+from common import data_path, download
 from wikiclean import strip_tail
 
 SHARDS = 41
 URL = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en/train-{:05d}-of-00041.parquet"
 
 def shard(i):  # ~420MB each; one shard is ~2.4% of the articles
-    path = f"wikipedia-{i:05d}.parquet"
+    path = data_path(f"wikipedia-{i:05d}.parquet")
     if not os.path.exists(path):
         print(f"downloading shard {i + 1}/{SHARDS}")
     return download(URL.format(i), path)
@@ -33,7 +33,7 @@ def main(argv=None):
     first = pq.ParquetFile(shard(0))
     target = (float("inf") if args.percent >= 100 else
               int(sum(pc.sum(pc.utf8_length(b.column("text"))).as_py() for b in batches(first, "text")) * SHARDS * args.percent / 100))
-    name = f"wikipedia_{args.percent:g}pct.txt"
+    name = data_path(f"wikipedia_{args.percent:g}pct.txt")
     kept = size = used = 0
     with open(name + ".part", "w", encoding="utf-8") as out:
         for i in range(SHARDS):

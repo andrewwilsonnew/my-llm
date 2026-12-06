@@ -1,6 +1,7 @@
-# Builds shakespeare_complete.txt from Project Gutenberg ebook #100 (all 37 plays, the sonnets and poems, ~5.4MB).
+# Builds data/shakespeare_complete.txt from Project Gutenberg ebook #100 (all 37 plays, the sonnets and poems, ~5.4MB).
 # Usage: python get_complete_works.py [already-downloaded pg100.txt]
 import argparse, sys, urllib.request
+from common import data_path
 
 URLS = [  # gutenberg.org often answers 503 to scripts; the pglaf mirror is slow but reliable
     "https://www.gutenberg.org/cache/epub/100/pg100.txt",
@@ -28,7 +29,7 @@ def main(argv=None):
     p.add_argument("pg100", nargs="?", help="an already-downloaded pg100.txt (default: download it)")
     args = p.parse_args(argv)
     text = clean(open(args.pg100, encoding="utf-8").read() if args.pg100 else fetch())
-    open("shakespeare_complete.txt", "w").write(text)
+    open(data_path("shakespeare_complete.txt"), "w").write(text)
     print(f"{len(text):,} chars, {len(set(text))} distinct")
 
 if __name__ == "__main__":

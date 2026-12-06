@@ -1,10 +1,10 @@
 import argparse
 import torch
-from common import load_checkpoint, pick_device
+from common import data_path, load_checkpoint, pick_device
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("ckpt", nargs="?", default="ckpt.pt")
+    p.add_argument("ckpt", nargs="?", default=data_path("ckpt.pt"))
     p.add_argument("--prompt", default="\n")
     p.add_argument("--tokens", type=int, default=500, help="how many tokens to generate (chars for a char model)")
     p.add_argument("--temperature", type=float, default=0.8)
