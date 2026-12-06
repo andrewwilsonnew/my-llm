@@ -2,6 +2,9 @@
 
 [![tests](https://github.com/andrewwilsonnew/my-llm/workflows/tests/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/coverage.json)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
+[![license](https://img.shields.io/github/license/andrewwilsonnew/my-llm)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![pytorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
