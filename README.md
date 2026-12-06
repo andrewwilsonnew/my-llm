@@ -16,7 +16,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 |---|---|
 | `src/model.py` | The GPT: `Config`, attention, feed-forward, blocks, sampling |
 | `src/wikiclean.py` | Strips Wikipedia back matter (empty reference headings, category tags) from articles |
-| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~11s |
+| `tests/` | pytest suite: tiny random models on CPU, no downloads; ~8s |
 | `src/common.py` | Shared helpers: device, checkpoint loading, AdamW + LR schedule, bf16/compile, a training step, safe saves and downloads |
 | `src/tokenizer.py` | Character tokenizer and byte-level BPE (Hugging Face `tokenizers`) |
 | `src/train.py` | Training loop: 90/10 train/val split, cached tokens, cosine LR, best-val checkpointing |
@@ -162,13 +162,16 @@ Shakespeare training run, the test suite) load `.env`, which holds only non-secr
 
 ```sh
 python -m pytest        # from the repo root (or uv run pytest); pyproject.toml puts src/ on the path
-python -m pytest --cov  # with line coverage, including the scripts tests run as subprocesses
+python -m pytest --cov  # with line coverage, including serve.py running as a real server
 ```
 
 GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with
 coverage: a per-file table in the run's summary page and the HTML report as the `coverage-html` artifact.
 The run fails below 99% (`fail_under` in `pyproject.toml`); the README badges show main's latest
 figures, and lines of code (non-blank) for `src/` and `tests/`.
+
+Each script keeps its work in `main(argv)` behind an `if __name__ == "__main__"` guard, so tests import it and call
+`main()` with a command line instead of starting a new Python each time; `serve.py` alone runs as a real server.
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
 models and synthetic text, with no downloads or checkpoints:
@@ -181,7 +184,8 @@ models and synthetic text, with no downloads or checkpoints:
 - back-matter stripping keeps real content (bibliographies, list-only articles)
 - `train.py` holds out every Nth document for val, resumes from `.last.pt` and from old-format checkpoints, and
   trains the BPE on pieces spread through the text (`--bpe-chars`), not its start
-- `finetune.py` still writes its output when val never beats the base model
+- `finetune.py` still writes its output when val never beats the base model; its batches cover every conversation
+  once per pass with similar lengths together, and padding is never trained on
 - `sample.py` prints the checkpoint's step and val loss, then the prompt and exactly `--tokens` more tokens
 - the data scripts, on tiny parquet files with downloads faked: `get_wikipedia.py` stops at the requested share
   (and deletes shards it has read), `get_chat_data.py` writes the requested shards as UTF-8 JSONL, and

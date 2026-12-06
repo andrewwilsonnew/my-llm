@@ -78,3 +78,17 @@ def test_bpe_sample_is_spread_through_the_text(run_script, tmp_path):
     merged = [t.lstrip("Ġ") for t in from_checkpoint({"tokenizer": meta["tokenizer"]}).tok.get_vocab() if len(t) > 1]
     learned = lambda letters: [t for t in merged if t and set(t) <= set(letters)]
     assert learned("thecasonm") and learned("quvkyzjwox")
+
+# 9. train.py's Corpus, called directly: a plain text holds out its tail, and the cache is reused.
+
+def test_corpus_holds_out_the_tail_of_plain_text(tmp_path, capsys):
+    from train import Corpus
+    text = "".join(f"line {i}\n" for i in range(1000))
+    (tmp_path / "t.txt").write_text(text)
+    corpus = Corpus(str(tmp_path / "t.txt"), val_frac=0.1)
+    tok, meta, train, val = corpus.load()
+    assert tok.decode(train.tolist()) + tok.decode(val.tolist()) == text
+    assert tok.decode(val.tolist()) == text[int(0.9 * len(text)):]
+    assert "tokenizing" in capsys.readouterr().out
+    assert Corpus(str(tmp_path / "t.txt"), val_frac=0.1).load()[1] == meta
+    assert "tokens from" in capsys.readouterr().out  # the second load reads the cache

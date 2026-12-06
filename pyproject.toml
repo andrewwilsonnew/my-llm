@@ -35,12 +35,14 @@ filterwarnings = ["ignore:Failed to initialize NumPy"]
 
 [tool.coverage.run]
 source = ["src"]
-# train.py, finetune.py and serve.py are tested as subprocesses; measure those too (serve.py is stopped by SIGTERM)
+# serve.py is tested as a real server in a subprocess; measure that too (it is stopped by SIGTERM)
 patch = ["subprocess"]
 sigterm = true
 parallel = true
 
 [tool.coverage.report]
+# Tests call each script's main() directly; test_scripts_run_from_the_command_line checks the guard calls it.
+exclude_also = ['if __name__ == "__main__":']
 skip_empty = true
 show_missing = true
 fail_under = 99  # CI (and pytest --cov) fails below this

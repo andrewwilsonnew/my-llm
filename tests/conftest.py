@@ -1,4 +1,4 @@
-import copy, os, subprocess, sys
+import copy, importlib
 from pathlib import Path
 import pytest
 import torch
@@ -33,13 +33,16 @@ def chat_tok(bpe):  # the tiny BPE plus the chat role tokens
     tok.add_special([EOT, *ROLES.values()])
     return tok
 
-# Runs one of the project's scripts as the user would, in a temporary directory, and returns its output. Fails the
-# test with the output if the script exits non-zero.
+# Runs one of the project's scripts as the user would, from a temporary directory, by calling its main() with the
+# arguments, and returns what it printed. In-process rather than a new Python per run: no torch start-up each time.
 @pytest.fixture
-def run_script(tmp_path):
+def run_script(tmp_path, monkeypatch, capsys):
     def run(script, *args):
-        r = subprocess.run([sys.executable, str(SRC / script), *map(str, args)], cwd=tmp_path, capture_output=True,
-                           text=True, env={**os.environ, "PYTHONPATH": str(SRC)}, timeout=300)
-        assert r.returncode == 0, f"{script} failed:\n{r.stdout}\n{r.stderr}"
-        return r.stdout
+        monkeypatch.chdir(tmp_path)
+        precision = torch.get_float32_matmul_precision()  # speed_setup() sets it for the whole process
+        try:
+            importlib.import_module(script.removesuffix(".py")).main([str(a) for a in args])
+        finally:
+            torch.set_float32_matmul_precision(precision)
+        return capsys.readouterr().out
     return run
