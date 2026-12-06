@@ -106,6 +106,23 @@ def train_step(model, fwd, opt, sched, autocast, next_batch, accum, **forward_kw
     sched.step()
     return loss
 
+# The random number generators' state (CPU, and the GPU's, which draws dropout masks there), saved in a resumable
+# checkpoint so a resumed run draws the same dropout masks an uninterrupted one would have.
+def rng_state(device):
+    state = {"cpu": torch.get_rng_state()}
+    if device == "cuda":  # pragma: no cover  (GPU-only branches: CI runs on a Linux CPU)
+        state["cuda"] = torch.cuda.get_rng_state()
+    elif device == "mps":  # pragma: no cover
+        state["mps"] = torch.mps.get_rng_state()
+    return state
+
+def set_rng_state(state, device):  # a GPU state is only restored on the same kind of device
+    torch.set_rng_state(state["cpu"])
+    if device == "cuda" and "cuda" in state:  # pragma: no cover
+        torch.cuda.set_rng_state(state["cuda"])
+    elif device == "mps" and "mps" in state:  # pragma: no cover
+        torch.mps.set_rng_state(state["mps"])
+
 # Training windows: the train ids cut into non-overlapping seq_len windows, each visited once per pass in a shuffled
 # order. Random start positions (sampling with replacement) would leave ~37% of the data unseen after one pass's worth
 # of steps (1 - 1/e) while repeating other parts. Each pass also shifts the grid by a random offset, so a small text

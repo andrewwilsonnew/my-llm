@@ -4,8 +4,8 @@ from dataclasses import asdict
 import torch
 from model import Config, GPT
 from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
-from common import (Windows, add_speed_args, atomic_save, cosine_schedule, make_optimizer, pick_device,
-                    speed_setup, train_step)
+from common import (Windows, add_speed_args, atomic_save, cosine_schedule, make_optimizer, pick_device, rng_state,
+                    set_rng_state, speed_setup, train_step)
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
@@ -255,7 +255,7 @@ def main(argv=None):
         state = {"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
                  "best_val": best_val, "windows": windows.state()}
         if resumable:
-            state |= {"opt": opt.state_dict(), "sched": sched.state_dict()}
+            state |= {"opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng_state(device)}
         atomic_save(state, path)
 
     last = os.path.splitext(args.out)[0] + ".last.pt"
@@ -264,6 +264,8 @@ def main(argv=None):
     # bits per character: the cost of encoding the text, which is the same yardstick for any tokenizer.
     bits_per_char = lambda loss: loss / chars_per_token / math.log(2)
 
+    if ckpt and "rng" in ckpt:  # last, so nothing above draws from the restored state before training does
+        set_rng_state(ckpt["rng"], device)
     for step in range(start, steps):
         loss = train_step(model, fwd, opt, sched, autocast, lambda: get_batch(train_data, windows.next(batch)), accum)
         if step % 250 == 0 or step == steps - 1:
