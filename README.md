@@ -98,9 +98,12 @@ It also strips each article's back matter: the source dataset removes citations 
 empty headings around them ("References", "External links"), external-link titles and category tags ("1923 births",
 "Living people"). Over 90% of articles end that way, ~5% of the text; left in, the model learns to write that block
 before every end-of-article. Ambiguous sections ("Bibliography", "Literature") and list-only articles are kept.
-Build the text and token cache on a cheap CPU machine, then train on a GPU. On a Linux GPU machine (a Runpod pod), set
-up with `uv sync --no-sources`: `uv.lock` pins Linux to CPU-only torch for CI, and this resolves the CUDA build from
-PyPI instead (it rewrites `uv.lock` there; don't commit that).
+Build the text and token cache on a cheap CPU machine, then train on a GPU. On a Linux GPU machine (a Runpod pod),
+`pod/setup.sh` installs uv and the dependencies with `uv sync --no-sources`: `uv.lock` pins Linux to CPU-only torch
+for CI, and this resolves the CUDA build from PyPI instead (it rewrites `uv.lock` there; don't commit that). Then run
+scripts with `uv run --no-sync python ...`, since plain `uv run` re-syncs to the lock and swaps CPU torch back in.
+`pod/` also holds `watchdog.sh`, which stops the pod when the job is done or a time limit passes, and a script per
+run (`longctx.sh`); `.claude/skills/pod-training` is the procedure Claude Code follows to rent, run and delete one.
 
 ```sh
 python src/get_wikipedia.py 100 --delete-shards   # -> data/wikipedia_100pct.txt (~29GB); ~17GB of shards one by one
