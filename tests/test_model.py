@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import pytest
 import torch
 from model import Config, GPT
 
@@ -82,3 +83,30 @@ def test_repetition_penalty_spares_exempt_ids():
     pick = lambda **kw: next(m.stream(idx, 1, top_k=1, use_cache=False, repetition_penalty=3.0, **kw)).item()
     assert pick() == 2                    # token 0 penalised below token 2
     assert pick(no_penalty_ids={0}) == 0  # exempt: keeps its full score
+
+# Extending the context window (NTK-aware RoPE scaling) for generation past the trained length.
+
+def test_extend_context_raises_rope_base_and_tables(tiny_model):
+    m = tiny_model(seq_len=32)  # head_dim 12
+    m.extend_context(64)
+    assert m.cfg.seq_len == 64 and m.cos.shape == m.sin.shape == (64, 6)
+    assert m.cfg.rope_base == pytest.approx(10000 * 2 ** (12 / 10))
+    rebuilt = GPT(m.cfg)  # a model built from the extended config has the same tables
+    assert torch.equal(rebuilt.cos, m.cos) and torch.equal(rebuilt.sin, m.sin)
+    m.extend_context(48)  # never shrinks
+    assert m.cfg.seq_len == 64
+
+def test_extended_model_generates_past_its_trained_window_with_the_cache(tiny_model):
+    m = tiny_model(seq_len=32)
+    m.extend_context(96)
+    idx = torch.randint(0, 300, (1, 5))
+    out = m.generate(idx, 80, top_k=1)  # to position 85, past the trained 32, before any cache rebuild
+    assert out.shape == (1, 85) and torch.equal(out, m.generate(idx, 80, top_k=1, use_cache=False))
+
+def test_config_without_rope_base_still_loads(tiny_model):
+    from dataclasses import asdict
+    m = tiny_model()
+    cfg = {k: v for k, v in asdict(m.cfg).items() if k != "rope_base"}  # saved before rope_base existed
+    old = GPT(Config(**cfg))
+    old.load_state_dict(m.state_dict())
+    assert old.cfg.rope_base == 10000.0 and torch.equal(old.cos, m.cos)

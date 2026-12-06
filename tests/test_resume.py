@@ -111,3 +111,23 @@ def test_checkpoints_default_to_the_data_folder(run_script, tmp_path, tiny_text)
     _, _, ckpt = load_checkpoint(str(tmp_path / "data" / "ckpt.safetensors"))
     assert ckpt["step"] == 2 and "opt" not in ckpt
     assert (tmp_path / "t.char.tokens.bin").exists()
+
+# --init-from: a new run from a model's weights, here stretching its 32-token context to 64.
+
+def test_init_from_starts_a_new_run_from_a_models_weights_at_a_longer_context(run_script, tmp_path, tiny_text):
+    from common import load_checkpoint
+    (tmp_path / "t.txt").write_text(tiny_text)
+    run_script("train.py", "t.txt", 5, *TINY, "--out", "base.safetensors")
+    base, base_tok, _ = load_checkpoint(str(tmp_path / "base.safetensors"))
+    out = run_script("train.py", "t.txt", 3, "--init-from", "base.safetensors", "--seq-len", 64, "--batch", 2,
+                     "--lr", 0, "--out", "long.safetensors")  # lr 0: the weights stay the base model's
+    assert "initialised from base.safetensors: context 32 -> 64" in out and "\n0 train " in out  # a new run, step 0
+    long, long_tok, ckpt = load_checkpoint(str(tmp_path / "long.safetensors"))
+    assert ckpt["cfg"]["seq_len"] == 64 and ckpt["cfg"]["rope_base"] > 10000 and long_tok.state() == base_tok.state()
+    assert all(torch.equal(v, base.state_dict()[k]) for k, v in long.state_dict().items())
+    assert long.cos.shape[0] == 64  # rebuilt from the saved config: the stretched RoPE base, not the default
+
+def test_init_from_and_resume_are_exclusive(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)
+    with pytest.raises(SystemExit, match="pick one"):
+        run_script("train.py", "t.txt", "--init-from", "a.pt", "--resume", "b.last.pt")

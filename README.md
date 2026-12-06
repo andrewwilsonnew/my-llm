@@ -84,6 +84,8 @@ data, alongside `<out>` for the best val loss; `--resume <out>.last.pt` continue
 Only `.last.pt` (a torch file) holds the optimizer, schedule and random-number state (twice the weights' size), so a
 resumed run draws the same dropout masks as an uninterrupted one. `<out>` has just what sampling, serving and
 fine-tuning need, a third the size, and is written as `.safetensors` (or as a torch file, if its name ends `.pt`).
+`--init-from <model>` starts a new run from a finished model's weights and tokenizer (a fresh optimizer and schedule),
+for example at a longer `--seq-len`; see "A longer context" under Results.
 Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forward passes per optimizer step, default 1),
 `--bf16` and `--compile` (both on by default with CUDA, off otherwise; `--no-bf16` / `--no-compile` turn them off).
 
@@ -295,6 +297,27 @@ them in batches across all cores, ~2.5x faster with identical output (measured s
 
 On the M5 MacBook (16GB) the same model trains at ~2,500 tokens/s (bf16 on MPS): about 31 days for the pretraining
 and ~1.5-2 days for the fine-tune, against 2h17m and 13.5 min on the H100.
+
+### A longer context without retraining
+
+The Wikipedia model was trained on 1,024-token windows. Loss by position on 48 long articles from shard 0 (seen in
+training, so optimistic, but the comparison holds), with the window stretched to 2,048 three ways:
+
+| Positions | 0-511 | 512-1,023 | 1,024-1,535 | 1,536-2,047 |
+|---|---|---|---|---|
+| Trained (1,024) | 2.806 | 2.910 | | |
+| Positions simply continued | 2.806 | 2.910 | 3.751 | 5.798 |
+| Position interpolation x2 | 3.229 | 3.394 | 3.477 | 3.469 |
+| NTK-aware RoPE base x2 (`GPT.extend_context`) | 2.818 | 2.924 | 2.974 | 3.060 |
+
+Continuing the positions breaks it; interpolation, untrained, hurts everywhere. Raising RoPE's base keeps the first
+1,024 tokens almost unchanged and the rest coherent, but loss past 1,024 is higher than inside the window: the model
+keeps working with the extra context rather than getting better from it. For chat it was worse than dropping old
+turns: given a 12-turn history and "What is the longest river in Africa?", the chat model at 1,024 tokens (oldest
+turns dropped) mostly answered the Nile, while at 2,048 it mostly answered wrongly or rambled. So the window is only
+worth stretching with training at the new length: `train.py --init-from <model> --seq-len 2048` starts a run from a
+model's weights and tokenizer with the scaled base, for it to learn to use the longer context. In shard 0, 44% of the
+text lies beyond its article's first 1,024 tokens.
 
 ## License
 
