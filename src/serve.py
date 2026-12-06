@@ -128,11 +128,13 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/)")
+    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/, except resumable .last.pt files)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args(argv)
-    found = sorted(glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors")))
+    # A run's .last.pt is for resuming it, not a finished model; name one on the command line to sample it anyway.
+    found = sorted(p for p in glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors"))
+                   if not p.endswith(".last.pt"))
     CKPTS.update({os.path.basename(c): c for c in (args.ckpts or found)})
     if not CKPTS:
         raise SystemExit("no checkpoints found; train one with train.py or pass paths")

@@ -32,7 +32,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
 (gitignored apart from those two texts), whatever directory they are run from: checkpoints default to `data/`,
-`serve.py` lists `data/*.pt` and `data/*.safetensors`, and the download scripts write there. A token cache goes beside its text.
+`serve.py` lists the models in `data/` (not the resumable `.last.pt` files), and the download scripts write there. A token cache goes beside its text.
 
 ## Trained models
 
