@@ -60,5 +60,7 @@ def test_get_models_downloads_the_release_files_into_data(run_script, tmp_path, 
     assert [u.rsplit("/", 2)[1:] for u in urls] == [["models-v1", "wiki_full.safetensors"], ["models-v1", "chat.safetensors"]]
     assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["chat.safetensors", "wiki_full.safetensors"]
     assert "downloading wiki_full" in out
+    run_script("get_models.py", "ckpt_complete_bpe1024")
+    assert urls[-1].endswith("/models-v1/ckpt_complete_bpe1024.safetensors")
     with pytest.raises(SystemExit):
         run_script("get_models.py", "nope")
