@@ -26,7 +26,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
-| `src/get_models.py` | Downloads trained models from the GitHub release, checking each file's SHA-256 |
+| `src/get_models.py` | Downloads trained models from the GitHub releases, checking each file's SHA-256 |
 | `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
@@ -37,13 +37,15 @@ are included; both are public domain. Everything the scripts download, cache and
 
 ## Trained models
 
-The full-Wikipedia base model and its chat fine-tune (see Results) are on the
-[models-v1 release](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1), ~400MB each:
+The full-Wikipedia base model and its chat fine-tune (see Results) are on GitHub releases, ~400MB each:
+[models-v2](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v2) with a 2,048-token context
+(`wiki_long`, `chat_long`), and [models-v1](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1) with the
+original 1,024 (`wiki_full`, `chat`) and the small Shakespeare models.
 
 ```sh
-python src/get_models.py      # -> data/wiki_full.safetensors, data/chat.safetensors
-python src/get_models.py shakespeare_complete_bpe1024   # or any of the small Shakespeare models on the release
-python src/serve.py           # chat with chat.safetensors, or complete text with wiki_full.safetensors
+python src/get_models.py      # -> data/wiki_long.safetensors, data/chat_long.safetensors (models-v2)
+python src/get_models.py wiki_full chat shakespeare_complete_bpe1024   # or any others, by name
+python src/serve.py           # chat with chat_long.safetensors, or complete text with wiki_long.safetensors
 ```
 
 They are `.safetensors` files: the weights as plain tensors, with the config, tokenizer and training stats as JSON in
@@ -321,6 +323,43 @@ turns dropped) mostly answered the Nile, while at 2,048 it mostly answered wrong
 worth stretching with training at the new length: `train.py --init-from <model> --seq-len 2048` starts a run from a
 model's weights and tokenizer with the scaled base, for it to learn to use the longer context. In shard 0, 44% of the
 text lies beyond its article's first 1,024 tokens.
+
+### A 2,048-token context, trained (one H100)
+
+`pod/longctx.sh` on a Runpod H100 SXM ($4.39/h, Secure Cloud) took `wiki_full` to a 2,048-token window, then redid the
+chat fine-tune at that length: `wiki_long` and `chat_long`, on the models-v2 release.
+
+| | |
+|---|---|
+| Data | a quarter of Wikipedia (the first 17 shards): 2,553,523 articles, 1.70B tokens with `wiki_full`'s tokenizer |
+| Training | `--init-from wiki_full --seq-len 2048`: RoPE base 20,452, 2,000 steps of 524,288 tokens (0.62 passes), LR 2e-4 |
+| Val loss at 2,048 | 2.752 at step 0, 2.711 at 1,000, **2.683** at the end: 0.920 bits/char |
+| Chat fine-tune | 456,253 conversations (4,088 dropped, against 9,223 at 1,024), 313M trained tokens; val 2.798 -> **1.441** |
+| Time and cost | 1h25m: setup and data 14 min (5 lost to a `uv run` re-sync), tokenizing 11, training 36, chat 22; **$5.87** |
+
+Loss by position on 77 held-out articles (every 200th, which neither model trained on) of at least 2,049 tokens:
+
+| Positions | 0-511 | 512-1,023 | 1,024-1,535 | 1,536-2,047 |
+|---|---|---|---|---|
+| `wiki_full` (1,024) | 2.803 | 2.913 | | |
+| `wiki_full` stretched to 2,048, untrained | 2.813 | 2.923 | 2.867 | 2.975 |
+| `wiki_long` | **2.781** | **2.888** | **2.830** | **2.830** |
+
+It is better everywhere, partly from the extra billion tokens, and its loss on the last quarter is now below the
+second quarter's: later text has become easier to predict, not harder. In chat, average loss on the correct answer
+(lower is better), each model given the context `serve.py` would give it:
+
+| Asked, after a system prompt and N filler turns | Context | `chat` (1,024) | `chat_long` (2,048) |
+|---|---|---|---|
+| "What is my name, and which city do I live in?" (told in turn 1), N = 0 | 63 | 1.733 | **1.675** |
+| the same, N = 8 | 647 | 2.128 | **1.877** |
+| the same, N = 12 | 944 | 3.123 (fact dropped to fit) | **2.095** |
+| "What is the longest river in Africa?", N = 12 | 902 | 0.770 | **0.697** |
+
+Once a conversation outgrows the old window the fact is gone; the new model still sees it. Sampled replies show how
+far that is from using it well: in three samples each neither model said "Marguerite", and on the river question
+`chat_long` answered the Nile in 2 of 6 samples against `chat`'s 5 of 6. At 100M parameters, the right answer is
+more likely than before, not yet likely.
 
 ## License
 
