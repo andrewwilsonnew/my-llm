@@ -31,8 +31,8 @@ def test_bpe_model_continues_prompt(run_script, tmp_path, tiny_model, bpe, flags
     assert header == "step 7, val loss 4.250"
     assert text.startswith("my dog") and len(text) > len("my dog")
 
-def test_defaults_read_ckpt_pt_and_start_from_newline(run_script, tmp_path, tiny_model, tiny_text):
+def test_defaults_read_data_ckpt_pt_and_start_from_newline(run_script, tmp_path, tiny_model, tiny_text):
     tok = CharTokenizer.train(tiny_text)
-    save(tiny_model(vocab=tok.vocab_size), tok, tmp_path / "ckpt.pt")
+    save(tiny_model(vocab=tok.vocab_size), tok, tmp_path / "data" / "ckpt.pt")
     _, text = run_sample(run_script, "--tokens", 5)
     assert text.startswith("\n") and len(text) == 1 + 5

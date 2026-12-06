@@ -6,6 +6,13 @@ from tokenizer import from_checkpoint
 # Helpers shared by the training, fine-tuning, sampling and serving scripts (and the two download scripts), so each
 # script keeps only what is specific to it.
 
+# Everything the scripts download, build and train (texts, token caches, checkpoints, chat data) lives in data/ at the
+# repo root, not beside the code. Defaults resolve there whatever directory a script is run from.
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+def data_path(name):
+    return os.path.join(DATA, name)
+
 def pick_device():
     return "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 

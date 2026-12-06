@@ -1,16 +1,16 @@
-# Builds chat_train.jsonl and chat_val.jsonl for finetune.py from HuggingFaceTB/smol-smoltalk (Apache-2.0): ~460K
+# Builds data/chat_train.jsonl and data/chat_val.jsonl for finetune.py from HuggingFaceTB/smol-smoltalk (Apache-2.0): ~460K
 # conversations written for models of ~100-400M params, so short, plain answers rather than long essays. Each output
 # line is {"messages": [{"role": "system"|"user"|"assistant", "content": "..."}, ...]}; any file in that format works
 # with finetune.py.
 # Usage: python get_chat_data.py [train shards, 1-4, default 4]   (each train shard is ~230MB; val is the 48MB test split)
 import argparse, json, os
 import pyarrow.parquet as pq
-from common import download
+from common import data_path, download
 
 URL = "https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/main/data/{}.parquet"
 
 def fetch(name):
-    path = f"smoltalk-{name}.parquet"
+    path = data_path(f"smoltalk-{name}.parquet")
     if not os.path.exists(path):
         print(f"downloading {name}")
     return download(URL.format(name), path)
@@ -30,8 +30,8 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("shards", type=int, nargs="?", default=4, choices=range(1, 5), help="train shards, ~230MB each")
     args = p.parse_args(argv)
-    write("chat_val.jsonl", ["test-00000-of-00001"])
-    write("chat_train.jsonl", [f"train-{i:05d}-of-00004" for i in range(args.shards)])
+    write(data_path("chat_val.jsonl"), ["test-00000-of-00001"])
+    write(data_path("chat_train.jsonl"), [f"train-{i:05d}-of-00004" for i in range(args.shards)])
 
 if __name__ == "__main__":
     main()

@@ -3,8 +3,8 @@ from dataclasses import asdict
 from itertools import islice
 import torch
 from chat import add_chat_tokens, fit_chats
-from common import (add_speed_args, atomic_save, cosine_schedule, load_checkpoint, make_optimizer, pick_device,
-                    speed_setup, train_step)
+from common import (add_speed_args, atomic_save, cosine_schedule, data_path, load_checkpoint, make_optimizer,
+                    pick_device, speed_setup, train_step)
 
 # Supervised fine-tuning (SFT) for chat: continues training a base checkpoint on conversations, with the loss only on
 # the assistant's replies. Pretraining taught the model language and facts; this teaches it the turn-taking format,
@@ -14,9 +14,9 @@ from common import (add_speed_args, atomic_save, cosine_schedule, load_checkpoin
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("base", help="pretrained checkpoint from train.py (BPE)")
-    p.add_argument("--data", default="chat_train.jsonl", help='JSONL, one {"messages": [{"role", "content"}, ...]} per line')
-    p.add_argument("--val", default="chat_val.jsonl", help="held-out conversations, same format")
-    p.add_argument("--out", default="chat.pt")
+    p.add_argument("--data", default=data_path("chat_train.jsonl"), help='JSONL, one {"messages": [{"role", "content"}, ...]} per line')
+    p.add_argument("--val", default=data_path("chat_val.jsonl"), help="held-out conversations, same format")
+    p.add_argument("--out", default=data_path("chat.pt"))
     p.add_argument("--epochs", type=float, default=1.0, help="passes over the training conversations")
     p.add_argument("--max-convs", type=int, help="use only the first N training conversations (for a quick trial)")
     p.add_argument("--lr", type=float, default=1e-4)  # ~1/10 of pretraining's: adjust the model, don't overwrite it

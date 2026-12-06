@@ -1,4 +1,5 @@
 import copy, importlib
+import common
 from pathlib import Path
 import pytest
 import torch
@@ -35,8 +36,11 @@ def chat_tok(bpe):  # the tiny BPE plus the chat role tokens
 
 # Runs one of the project's scripts as the user would, from a temporary directory, by calling its main() with the
 # arguments, and returns what it printed. In-process rather than a new Python per run: no torch start-up each time.
+# Its data/ folder (default paths, downloads) is tmp_path/data, apart from the working directory.
 @pytest.fixture
 def run_script(tmp_path, monkeypatch, capsys):
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(common, "DATA", str(tmp_path / "data"))
     def run(script, *args):
         monkeypatch.chdir(tmp_path)
         precision = torch.get_float32_matmul_precision()  # speed_setup() sets it for the whole process

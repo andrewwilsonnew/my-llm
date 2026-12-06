@@ -2,7 +2,7 @@ import argparse, glob, json, os, threading
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
-from common import load_checkpoint, pick_device
+from common import data_path, load_checkpoint, pick_device
 from chat import ROLES, encode_chat, role_ids
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
@@ -128,11 +128,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in this directory)")
+    p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every *.pt in data/)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args(argv)
-    CKPTS.update({os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(os.path.join(HERE, "*.pt"))))})
+    CKPTS.update({os.path.basename(c): c for c in (args.ckpts or sorted(glob.glob(data_path("*.pt"))))})
     if not CKPTS:
         raise SystemExit("no checkpoints found; train one with train.py or pass paths")
     print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)

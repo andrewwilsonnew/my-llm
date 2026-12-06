@@ -2,6 +2,7 @@ import copy, http.client, json, os, shutil, socket, struct, subprocess, sys, tim
 from dataclasses import asdict
 import pytest
 import torch
+import common
 import serve
 from chat import ROLES, add_chat_tokens
 from conftest import SRC
@@ -191,7 +192,7 @@ def test_prompt_drops_characters_a_char_model_never_saw():
     assert serve.prompt_ids(tok, "???") == tok.encode("\n")  # nothing left: start from a newline
 
 def test_main_exits_when_there_are_no_checkpoints(tmp_path, monkeypatch):
-    monkeypatch.setattr(serve, "HERE", str(tmp_path))  # an empty directory, not src/ (which has checkpoints locally)
+    monkeypatch.setattr(common, "DATA", str(tmp_path))  # an empty directory, not data/ (which has checkpoints locally)
     monkeypatch.setattr(serve, "CKPTS", {})
     monkeypatch.setattr(sys, "argv", ["serve.py"])
     with pytest.raises(SystemExit, match="no checkpoints found"):

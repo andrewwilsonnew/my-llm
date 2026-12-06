@@ -101,3 +101,9 @@ def test_resumed_run_matches_an_uninterrupted_one(run_script, tmp_path, tiny_tex
     whole = losses(run_script("train.py", *flags, "--out", "a.pt"))
     resumed = losses(run_script("train.py", *flags, "--resume", "step0.last.pt", "--out", "b.pt"))
     assert resumed == whole[1:] and len(whole) == 2  # the step-11 eval: identical train and val loss
+
+def test_checkpoints_default_to_the_data_folder(run_script, tmp_path, tiny_text):
+    (tmp_path / "t.txt").write_text(tiny_text)  # a text anywhere; its token cache goes beside it
+    run_script("train.py", "t.txt", 3, *TINY)
+    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["ckpt.last.pt", "ckpt.pt"]
+    assert (tmp_path / "t.char.tokens.bin").exists()
