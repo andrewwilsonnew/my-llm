@@ -1,0 +1,133 @@
+# Evaluations behind the README's long-context results.
+#   positions: loss by position on held-out Wikipedia articles, for models with different context windows.
+#   chat: how likely chat models find a known correct answer, after a fact given N turns back or a question asked late.
+# Usage: python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch
+#        python src/evaluate.py chat data/chat.safetensors data/chat_long.safetensors
+import argparse, os
+import pyarrow.parquet as pq
+import torch
+import torch.nn.functional as F
+from chat import chat_prompt, encode_message
+from common import data_path, load_checkpoint, pick_device
+from wikiclean import format_article
+
+# The articles of a get_wikipedia.py shard that train.py held out for validation: with documents, every Nth (N =
+# round(1 / val_frac), 200 for the README's runs) in file order, the same ones whatever share of Wikipedia a run
+# took, since the file keeps the shards' order. Only those at least `length` + 1 tokens long, cut to that.
+def held_out_articles(shard, tok, length, val_frac=0.005, limit=None):
+    every = max(2, round(1 / val_frac))
+    seqs, i = [], 0
+    for batch in pq.ParquetFile(shard).iter_batches(1000, columns=["title", "text"]):
+        for a in batch.to_pylist():
+            if i % every == every - 1:
+                ids = tok.encode(format_article(a["title"], a["text"]))
+                if len(ids) > length:
+                    seqs.append(ids[:length + 1])
+                    if len(seqs) == limit:
+                        return seqs
+            i += 1
+    return seqs
+
+# Mean loss at each position over the sequences, averaged in buckets of `bucket` positions.
+@torch.no_grad()
+def loss_by_position(model, seqs, bucket=512, batch=4):
+    device = next(model.parameters()).device
+    T = min(len(seqs[0]) - 1, model.cfg.seq_len)
+    x = torch.tensor(seqs)
+    rows = []
+    for i in range(0, len(x), batch):
+        b = x[i:i + batch, :T + 1].to(device)
+        logits = model(b[:, :-1])[0].float()
+        rows.append(F.cross_entropy(logits.flatten(0, 1), b[:, 1:].flatten(), reduction="none").view(len(b), T).cpu())
+    loss = torch.cat(rows)
+    return [loss[:, a:a + bucket].mean().item() for a in range(0, T, bucket)]
+
+# Mean loss on the tokens of `answer` as the assistant's reply to `messages`, given the prompt serve.py would build:
+# the conversation trimmed to leave room for a `reply_tokens` reply. Also whether `needle` survived the trimming.
+@torch.no_grad()
+def answer_loss(model, tok, messages, answer, reply_tokens=300, needle=None):
+    device = next(model.parameters()).device
+    room = model.cfg.seq_len - min(reply_tokens, model.cfg.seq_len // 4)
+    prompt = chat_prompt(tok, messages, room)
+    ids, mask = encode_message(tok, {"role": "assistant", "content": answer})
+    body = [i for i, k in zip(ids, mask, strict=True) if k]  # after the role marker, through EOT
+    logits = model(torch.tensor([prompt + body], device=device))[0][0].float()
+    loss = F.cross_entropy(logits[len(prompt) - 1:-1], torch.tensor(body, device=device)).item()
+    return loss, needle is None or needle in tok.decode(prompt)
+
+TOPICS = ["the Roman Empire", "photosynthesis", "the French Revolution", "volcanoes", "the Moon landing", "jazz music",
+          "the printing press", "black holes", "the Great Wall of China", "honey bees", "the Olympic Games", "glaciers"]
+
+def filler(n):  # n questions and generic answers, ~75 tokens a turn pair
+    turns = []
+    for t in TOPICS[:n]:
+        turns += [{"role": "user", "content": f"Can you explain {t} in a few sentences?"},
+                  {"role": "assistant", "content": f"Sure. {t[0].upper() + t[1:]} is a widely studied subject. Historians "
+                   "and scientists have written a great deal about it, and its effects are still discussed today. Many "
+                   f"books, documentaries and museums cover {t} in depth, and it remains a popular topic in schools "
+                   "around the world."}]
+    return turns
+
+SYSTEM = [{"role": "system", "content": "You are a helpful assistant."}]
+FACT = [{"role": "user", "content": "My name is Marguerite and I live in Lisbon. Please remember that."},
+        {"role": "assistant", "content": "Of course, Marguerite. I will remember that you live in Lisbon."}]
+
+# (label, conversation, correct answer, needle): a fact told in the first turn and asked for after n filler turns, and
+# a general question asked after n turns.
+def chat_cases(fillers=(0, 4, 8, 12)):
+    cases = [(f"recall after {n} turns", SYSTEM + FACT + filler(n) +
+              [{"role": "user", "content": "What is my name, and which city do I live in?"}],
+              "Your name is Marguerite and you live in Lisbon.", "Marguerite") for n in fillers]
+    cases += [(f"river after {n} turns", SYSTEM + filler(n) + [{"role": "user", "content":
+               "What is the longest river in Africa?"}], "The longest river in Africa is the Nile.", None)
+              for n in (fillers[0], fillers[-1])]
+    return cases
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("eval", choices=["positions", "chat"])
+    p.add_argument("models", nargs="+", help="checkpoints to compare (.safetensors or .pt)")
+    p.add_argument("--shard", default=data_path("wikipedia-00000.parquet"), help="positions: a Wikipedia shard")
+    p.add_argument("--length", type=int, default=2048, help="positions: tokens of each article to score")
+    p.add_argument("--val-frac", type=float, default=0.005, help="positions: the runs' --val-frac (every 200th article)")
+    p.add_argument("--articles", type=int, help="positions: score at most this many articles")
+    p.add_argument("--stretch", action="store_true",
+                   help="positions: also score each shorter-context model stretched to --length (GPT.extend_context)")
+    args = p.parse_args(argv)
+    device = pick_device()
+    loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
+    tok = loaded[0][2]
+    if any(t.state() != tok.state() for _, _, t, _ in loaded):
+        raise SystemExit("the models must share a tokenizer, so their losses are over the same tokens")
+    if args.eval == "positions":
+        seqs = held_out_articles(args.shard, tok, args.length, args.val_frac, args.articles)
+        if not seqs:
+            raise SystemExit(f"no held-out article in {args.shard} has more than {args.length} tokens")
+        print(f"loss by position on {len(seqs)} held-out articles of over {args.length} tokens")
+        rows = []
+        for name, model, _, _ in loaded:
+            model.to(device).eval()
+            rows.append((f"{name} ({model.cfg.seq_len})", loss_by_position(model, seqs)))
+            if args.stretch and model.cfg.seq_len < args.length:
+                model.extend_context(args.length)
+                rows.append((f"{name} stretched to {args.length}", loss_by_position(model, seqs)))
+            model.cpu()
+        buckets = range(0, args.length, 512)
+        print(f"{'':40}" + "".join(f"{f'{a}-{a + 511}':>11}" for a in buckets))
+        for label, losses in rows:
+            print(f"{label:40}" + "".join(f"{v:>11.3f}" for v in losses))
+    else:
+        print("loss on the correct answer's tokens (lower: the model finds it likelier); * = the fact was trimmed away")
+        print(f"{'':24}{'context':>9}" + "".join(f"{n:>26}" for n, *_ in loaded))
+        for label, convo, answer, needle in chat_cases():
+            cells = []
+            for _, model, _, _ in loaded:
+                model.to(device).eval()
+                loss, kept = answer_loss(model, tok, convo, answer, needle=needle)
+                cells.append(f"{loss:.3f}{'' if kept else ' *'}")
+                model.cpu()
+            context = sum(len(encode_message(tok, m)[0]) for m in convo)
+            print(f"{label:24}{context:>9}" + "".join(f"{c:>26}" for c in cells))
+
+if __name__ == "__main__":
+    main()

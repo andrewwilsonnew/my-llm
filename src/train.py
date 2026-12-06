@@ -191,6 +191,7 @@ def main(argv=None):
         raise SystemExit(f"{args.resume} has no optimizer state: resume from the <out>.last.pt checkpoint, which does")
     init = read_checkpoint(args.init_from) if args.init_from else None
     source = ckpt or init  # either way the run keeps that model's tokenizer, so its ids mean the same tokens
+    init_from = os.path.basename(args.init_from) if init else (ckpt or {}).get("init_from")
     corpus = Corpus(args.text, args.val_frac, args.bpe, args.bpe_chars, from_checkpoint(source) if source else None)
     tok, meta, train_data, val_data = corpus.load()
     n_train, n_val = len(train_data), len(val_data)
@@ -273,6 +274,8 @@ def main(argv=None):
     def save(path, step, val, resumable=False):
         state = {"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
                  "best_val": best_val, "windows": windows.state()}
+        if init_from:  # the model this run started from, kept through resumes
+            state["init_from"] = init_from
         if resumable:  # .last.pt: a torch file, as it holds optimizer state
             atomic_save(state | {"opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng_state(device)}, path)
         else:

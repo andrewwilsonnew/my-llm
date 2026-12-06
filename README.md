@@ -28,6 +28,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 | `src/get_models.py` | Downloads trained models from the GitHub releases, checking each file's SHA-256 |
 | `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
+| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, and chat-answer scoring: the long-context tables below |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
@@ -337,7 +338,9 @@ chat fine-tune at that length: `wiki_long` and `chat_long`, on the models-v2 rel
 | Chat fine-tune | 456,253 conversations (4,088 dropped, against 9,223 at 1,024), 313M trained tokens; val 2.798 -> **1.441** |
 | Time and cost | 1h25m: setup and data 14 min (5 lost to a `uv run` re-sync), tokenizing 11, training 36, chat 22; **$5.87** |
 
-Loss by position on 77 held-out articles (every 200th, which neither model trained on) of at least 2,049 tokens:
+These comparisons need the models-v1 originals too (`python src/get_models.py wiki_full chat`) and the first
+Wikipedia shard (`python src/get_wikipedia.py 1`). Loss by position on 77 held-out articles (every 200th, which neither model trained on) of at least 2,049 tokens
+(`python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch`):
 
 | Positions | 0-511 | 512-1,023 | 1,024-1,535 | 1,536-2,047 |
 |---|---|---|---|---|
@@ -347,7 +350,8 @@ Loss by position on 77 held-out articles (every 200th, which neither model train
 
 It is better everywhere, partly from the extra billion tokens, and its loss on the last quarter is now below the
 second quarter's: later text has become easier to predict, not harder. In chat, average loss on the correct answer
-(lower is better), each model given the context `serve.py` would give it:
+(lower is better), each model given the context `serve.py` would give it
+(`python src/evaluate.py chat data/chat.safetensors data/chat_long.safetensors`, which also scores N = 4):
 
 | Asked, after a system prompt and N filler turns | Context | `chat` (1,024) | `chat_long` (2,048) |
 |---|---|---|---|

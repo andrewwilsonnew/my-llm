@@ -6,9 +6,8 @@
 import argparse, os
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from tokenizer import EOT
 from common import data_path, download
-from wikiclean import strip_tail
+from wikiclean import format_article
 
 SHARDS = 41
 # Pinned to the dataset revision the README's runs used, so a rerun downloads the same data.
@@ -45,8 +44,7 @@ def main(argv=None):
             for a in (a for b in batches(pq.ParquetFile(path), "title", "text") for a in b.to_pylist()):
                 if size >= target:
                     break
-                body = strip_tail(a["text"])
-                s = f"{a['title']}\n\n{body}\n{EOT}\n"  # title as a heading; EOT on its own line after the body
+                s = format_article(a["title"], a["text"])
                 out.write(s)
                 kept, size = kept + 1, size + len(s)
             if args.delete_shards:

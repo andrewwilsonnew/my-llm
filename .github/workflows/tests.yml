@@ -21,6 +21,7 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check src tests  # bug-finding rules only; see [tool.ruff] in pyproject.toml
+      - run: uv run shellcheck pod/*.sh  # the scripts a training pod runs
       # Coverage includes serve.py, which the tests run as a real server in a subprocess (see [tool.coverage]).
       - run: uv run pytest -q --cov --cov-report=term --cov-report=html
       - name: Coverage summary
