@@ -143,6 +143,15 @@ python serve.py bpe.pt wiki.pt --port 9000
 - A char model drops prompt characters it never saw in training instead of failing.
 - It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
 
+## IntelliJ IDEA / PyCharm
+
+The project is set up as a Python module: `src/` is the sources root (so `from model import GPT` resolves), `tests/`
+the test root with pytest as the runner, and the big data files (`*.pt`, parquet shards, token caches, the Wikipedia
+text) are excluded from indexing. Its interpreter is named `uv (my-llm)` and points at `.venv`; on a new machine, create
+the venv (see Usage), then add it once in Settings > Project > Python Interpreter > Add Interpreter > Add Local
+Interpreter > Select existing, `.venv/bin/python`. Shared run configurations in `.run/` (serve, sample, a quick
+Shakespeare training run, the test suite) load `.env`, which holds only non-secret settings.
+
 ## Tests
 
 ```sh
