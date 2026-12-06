@@ -261,7 +261,7 @@ same 524K tokens per step) and "Chat fine-tuning".
 | Training | 8,292 steps of 524,288 tokens = one pass; bf16 + `torch.compile`; ~1.0 s/step, ~520K tokens/s |
 | Time and cost | data prep 44 min (on the GPU pod; no CPU pod was free), training 2h17m; $13.34 in all |
 | Val loss | 10.46 at step 0, 3.74 at 500, 2.96 at 3,500, **2.782** at the end: **0.955 bits/char** |
-| Checkpoints kept | `wiki_full.pt` (the final weights, best val) and `chat.pt`; the resumable `wiki_full.last.pt` (1.2GB, with optimizer state) was deleted, so training this model further means a new run |
+| Checkpoints kept | `wiki_full.safetensors` (the final weights, best val) and `chat.safetensors`, on the models-v1 release; the resumable `wiki_full.last.pt` (1.2GB, with optimizer state) was deleted, so training this model further means a new run |
 
 Val loss was still falling slightly at the end, as the learning rate decayed. The model writes fluent, encyclopedic
 text whose facts are often invented ("The Eiffel Tower is a long high tower on the western shore of the island of
