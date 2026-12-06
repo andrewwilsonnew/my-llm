@@ -35,7 +35,7 @@ jobs:
           name: coverage-html
           path: htmlcov/
 
-  # The README's coverage badge reads coverage.json from the `badges` branch (one commit, overwritten on each main
+  # The README's coverage and lines-of-code badges read coverage.json and loc.json from the `badges` branch (one commit, overwritten on each main
   # push) through shields.io, so it needs no outside coverage service.
   badge:
     needs: pytest
@@ -44,14 +44,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - env:
           PCT: ${{ needs.pytest.outputs.coverage }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Non-blank lines: the code (src/ Python and the web page) and the tests.
+          count() { git ls-files "$@" | xargs cat | grep -cv '^[[:space:]]*$'; }
+          code=$(count 'src/*.py' 'src/web/*')
+          tests=$(count 'tests/*.py')
           color=$([ "$PCT" -ge 90 ] && echo brightgreen || ([ "$PCT" -ge 85 ] && echo yellowgreen || echo red))
-          mkdir badges && cd badges
+          mkdir "$RUNNER_TEMP/badges" && cd "$RUNNER_TEMP/badges"
           echo "{\"schemaVersion\": 1, \"label\": \"coverage\", \"message\": \"$PCT%\", \"color\": \"$color\"}" > coverage.json
+          echo "{\"schemaVersion\": 1, \"label\": \"lines of code\", \"message\": \"$code + $tests tests\", \"color\": \"blue\"}" > loc.json
           git init -q -b badges
-          git add coverage.json
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Coverage $PCT%"
+          git add coverage.json loc.json
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Coverage $PCT%, $code + $tests lines"
           git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" badges

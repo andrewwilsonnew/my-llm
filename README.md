@@ -2,6 +2,7 @@
 
 [![tests](https://github.com/andrewwilsonnew/my-llm/workflows/tests/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/coverage.json)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
+[![lines of code](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/loc.json)](src)
 [![license](https://img.shields.io/github/license/andrewwilsonnew/my-llm)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![pytorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
@@ -166,7 +167,8 @@ python -m pytest --cov  # with line coverage, including the scripts tests run as
 
 GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with
 coverage: a per-file table in the run's summary page and the HTML report as the `coverage-html` artifact.
-The run fails below 85% (`fail_under` in `pyproject.toml`); the README badge shows main's latest figure.
+The run fails below 85% (`fail_under` in `pyproject.toml`); the README badges show main's latest
+figures, and lines of code (non-blank) for `src/` and `tests/`.
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
 models and synthetic text, with no downloads or checkpoints:
@@ -179,6 +181,9 @@ models and synthetic text, with no downloads or checkpoints:
 - back-matter stripping keeps real content (bibliographies, list-only articles)
 - `train.py` holds out every Nth document for val, and resumes from `.last.pt` and from old-format checkpoints
 - `sample.py` prints the checkpoint's step and val loss, then the prompt and exactly `--tokens` more tokens
+- the data scripts, on tiny parquet files with downloads faked: `get_wikipedia.py` stops at the requested share
+  (and deletes shards it has read), `get_chat_data.py` writes the requested shards as UTF-8 JSONL, and
+  `get_complete_works.py` strips Gutenberg's header and footer, makes the text ASCII and falls back to the mirror
 - the web server: every endpoint over HTTP with tiny base and chat checkpoints, bad requests rejected, and its
   streaming stops at end-of-text or a new user turn and never sends half a multi-byte character
 
