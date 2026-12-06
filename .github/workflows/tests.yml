@@ -15,24 +15,20 @@ jobs:
       coverage: ${{ steps.total.outputs.coverage }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      # Python 3.15 (.python-version) and the locked dependencies; uv.lock pins CPU-only torch on Linux.
+      - uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.15"
-          cache: pip
-          cache-dependency-path: requirements*.txt
-      # CPU-only torch first: the default Linux wheel pulls in several GB of CUDA libraries the tests never use.
-      # requirements-dev.txt then finds torch already installed and adds the rest.
-      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -r requirements-dev.txt
-      # Coverage includes the scripts the tests run as subprocesses (see .coveragerc).
-      - run: python -m pytest -q --cov --cov-report=term --cov-report=html
+          enable-cache: true
+      - run: uv sync --locked
+      # Coverage includes the scripts the tests run as subprocesses (see [tool.coverage] in pyproject.toml).
+      - run: uv run pytest -q --cov --cov-report=term --cov-report=html
       - name: Coverage summary
         if: always()
         run: |
           echo '## Coverage' >> "$GITHUB_STEP_SUMMARY"
-          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          uv run coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
       - id: total
-        run: echo "coverage=$(python -m coverage report --format=total)" >> "$GITHUB_OUTPUT"
+        run: echo "coverage=$(uv run coverage report --format=total)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

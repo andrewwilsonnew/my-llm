@@ -1,0 +1,46 @@
+[project]
+name = "my-llm"
+version = "0.1.0"
+description = "A small GPT written from scratch in PyTorch"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.15"
+dependencies = [
+    "torch>=2.14",
+    "tokenizers>=0.23",
+    "pyarrow>=26",  # only for src/get_wikipedia.py
+]
+
+[dependency-groups]
+dev = ["pytest>=9", "pytest-cov>=7"]
+
+# Scripts in src/, not an installable package: uv sync installs only the dependencies.
+[tool.uv]
+package = false
+
+# Linux gets CPU-only torch (CI): the default Linux wheel pulls in several GB of CUDA libraries the tests never use.
+# A GPU machine (e.g. a Runpod pod) uses `uv sync --no-sources` instead; see the README. macOS gets PyPI's (MPS) build.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+filterwarnings = ["ignore:Failed to initialize NumPy"]
+
+[tool.coverage.run]
+source = ["src"]
+# train.py, finetune.py and serve.py are tested as subprocesses; measure those too (serve.py is stopped by SIGTERM)
+patch = ["subprocess"]
+sigterm = true
+parallel = true
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = true
+fail_under = 85  # CI (and pytest --cov) fails below this

@@ -1,3 +1,0 @@
-torch>=2.14
-tokenizers>=0.23
-pyarrow>=26  # only for src/get_wikipedia.py
