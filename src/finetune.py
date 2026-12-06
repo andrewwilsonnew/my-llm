@@ -81,7 +81,8 @@ def collate(examples, idx, pad, seq_len):
 
 def main(argv=None):
     args = parse_args(argv)
-    random.seed(args.seed)
+    random.seed(args.seed)  # batch order
+    torch.manual_seed(args.seed)  # the role tokens' starting embeddings
 
     model, tok, ckpt = load_checkpoint(args.base)
     base_vocab = model.cfg.vocab_size

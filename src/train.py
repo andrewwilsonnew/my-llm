@@ -21,7 +21,7 @@ def parse_args(argv=None):
     p.add_argument("--kv-heads", type=int, help="key/value heads for grouped-query attention (default: same as --heads)")
     p.add_argument("--seq-len", type=int, default=256, help="context window in tokens")
     p.add_argument("--val-frac", type=float, default=0.1, help="fraction of the text held out for validation")
-    p.add_argument("--seed", type=int, default=0, help="seed for the order training windows are visited in")
+    p.add_argument("--seed", type=int, default=0, help="seed for the initial weights, dropout and the order training windows are visited in")
     p.add_argument("--lr", type=float, default=1e-3)  # bigger models want a lower peak LR, e.g. 6e-4 at ~50M+ params
     p.add_argument("--dropout", type=float, default=0.2)  # 0 when the data is seen less than once (e.g. Wikipedia): nothing to memorise
     p.add_argument("--batch", type=int, default=32, help="sequences per forward pass; lower it if the GPU runs out of memory")
@@ -178,10 +178,15 @@ class Corpus:
 
 def main(argv=None):
     args = parse_args(argv)
+    torch.manual_seed(args.seed)  # the same command gives the same run: initial weights, dropout
     ckpt = torch.load(args.resume) if args.resume else None
+    if ckpt and "opt" not in ckpt:
+        raise SystemExit(f"{args.resume} has no optimizer state: resume from the <out>.last.pt checkpoint, which does")
     corpus = Corpus(args.text, args.val_frac, args.bpe, args.bpe_chars, from_checkpoint(ckpt) if ckpt else None)
     tok, meta, train_data, val_data = corpus.load()
     n_train, n_val = len(train_data), len(val_data)
+    if not n_val:
+        raise SystemExit(f"{args.text} gave no validation tokens; raise --val-frac or use a longer text")
     chars_per_token = meta["val_chars"] / n_val
     print(f"vocab {tok.vocab_size}, {chars_per_token:.2f} chars/token, {n_train} train tokens")
     if args.tokenize_only:
@@ -194,7 +199,8 @@ def main(argv=None):
     model = GPT(cfg).to(device)
     print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M params on {device}")
 
-    steps, warmup, batch, accum = args.steps, 200, args.batch, args.accum
+    # Warmup is 200 steps, or a tenth of a shorter run, so a short run still reaches the peak LR.
+    steps, warmup, batch, accum = args.steps, min(200, args.steps // 10), args.batch, args.accum
     step_tokens = batch * accum * cfg.seq_len
     print(f"{step_tokens:,} tokens/step, {steps:,} steps = {steps * step_tokens / n_train:.2f} passes over the train set")
     opt = make_optimizer(model, args.lr, device)  # AdamW; decays the matrices, not the RMSNorm gains
@@ -202,7 +208,11 @@ def main(argv=None):
 
     start, best_val, t0 = 0, float("inf"), time.time()
     windows = Windows(n_train, cfg.seq_len, args.seed)
-    assert windows.n >= batch, f"train text too short for --batch {batch} at --seq-len {cfg.seq_len}"
+    if windows.n < batch:
+        raise SystemExit(f"train text too short for --batch {batch} at --seq-len {cfg.seq_len}")
+    if n_val <= cfg.seq_len + 1:
+        raise SystemExit(f"val text too short: {n_val} tokens, needs more than --seq-len {cfg.seq_len} + 1; "
+                         "raise --val-frac or lower --seq-len")
     if ckpt:
         model.load_state_dict(ckpt["model"])
         try:
@@ -239,9 +249,14 @@ def main(argv=None):
         model.train()
         return loss
 
-    def save(path, step, val):
-        atomic_save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "cfg": asdict(cfg),
-                     "tokenizer": tok.state(), "step": step, "val": val, "best_val": best_val, "windows": windows.state()}, path)
+    # The best checkpoint holds what sampling, serving and fine-tuning need; .last.pt adds the optimizer and schedule
+    # state for resuming. Adam's two moments per weight make that state twice the size of the weights.
+    def save(path, step, val, resumable=False):
+        state = {"model": model.state_dict(), "cfg": asdict(cfg), "tokenizer": tok.state(), "step": step, "val": val,
+                 "best_val": best_val, "windows": windows.state()}
+        if resumable:
+            state |= {"opt": opt.state_dict(), "sched": sched.state_dict()}
+        atomic_save(state, path)
 
     last = os.path.splitext(args.out)[0] + ".last.pt"
 
@@ -257,7 +272,7 @@ def main(argv=None):
             if saved:  # keep the best-generalising weights, not the last (most overfit) ones
                 best_val = val
                 save(args.out, step, val)
-            save(last, step, val)  # always the latest state, so a run that dies resumes from here, not the last best
+            save(last, step, val, resumable=True)  # always the latest state, so a run that dies resumes from here, not the last best
             print(step, "train", round(loss.item(), 3), "val", round(val, 3), "bpc", round(bits_per_char(val), 3), f"{time.time() - t0:.0f}s", f"-> saved {args.out}" if saved else "")
         elif step % 100 == 0:
             print(step, "train", round(loss.item(), 3))

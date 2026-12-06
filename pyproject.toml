@@ -9,10 +9,15 @@ dependencies = [
     "torch>=2.14",
     "tokenizers>=0.23",
     "pyarrow>=26",  # only for src/get_wikipedia.py
+    "numpy>=2.5.5",  # not used directly: without it torch warns "Failed to initialize NumPy" on every run
 ]
 
 [dependency-groups]
-dev = ["pytest>=9", "pytest-cov>=7"]
+dev = [
+    "pytest>=9",
+    "pytest-cov>=7",
+    "ruff>=0.17.6",
+]
 
 # Scripts in src/, not an installable package: uv sync installs only the dependencies.
 [tool.uv]
@@ -31,7 +36,6 @@ explicit = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-filterwarnings = ["ignore:Failed to initialize NumPy"]
 
 [tool.coverage.run]
 source = ["src"]
@@ -46,3 +50,10 @@ exclude_also = ['if __name__ == "__main__":']
 skip_empty = true
 show_missing = true
 fail_under = 99  # CI (and pytest --cov) fails below this
+
+# Bug-finding rules only (pyflakes, bugbear, syntax errors); no style or import-order rules. CI runs `ruff check`.
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E9", "F", "B"]

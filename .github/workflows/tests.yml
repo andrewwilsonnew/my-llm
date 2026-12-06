@@ -20,6 +20,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+      - run: uv run ruff check src tests  # bug-finding rules only; see [tool.ruff] in pyproject.toml
       # Coverage includes the scripts the tests run as subprocesses (see [tool.coverage] in pyproject.toml).
       - run: uv run pytest -q --cov --cov-report=term --cov-report=html
       - name: Coverage summary
