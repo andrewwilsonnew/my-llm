@@ -49,8 +49,8 @@ def test_serve_lists_both_formats_from_data_but_not_last_pt(tmp_path, monkeypatc
     serve.main([str(tmp_path / "b.last.pt")])  # still offered when named
     assert list(serve.CKPTS) == ["b.last.pt"]
 
-# get_models.py against a fake release: each URL serves FILES[name], and SHA256 holds those bytes' hashes.
-FILES = {"wiki_full": b"w" * 1000, "chat": b"c" * 1000, "shakespeare_complete_bpe1024": b"s" * 1000}
+# get_models.py against fake releases: each URL serves FILES[name], and MODELS holds those bytes' hashes.
+FILES = {"wiki_long": b"w" * 1000, "chat_long": b"c" * 1000, "shakespeare_complete_bpe1024": b"s" * 1000}
 
 @pytest.fixture
 def fake_release(monkeypatch):
@@ -61,15 +61,16 @@ def fake_release(monkeypatch):
         open(path, "wb").write(FILES[url.rsplit("/", 1)[1].removesuffix(".safetensors")])
         return path
     monkeypatch.setattr(get_models, "download", download)
-    monkeypatch.setattr(get_models, "SHA256", {n: hashlib.sha256(b).hexdigest() for n, b in FILES.items()})
+    monkeypatch.setattr(get_models, "MODELS", {n: (get_models.MODELS[n][0], hashlib.sha256(b).hexdigest())
+                                              for n, b in FILES.items()})
     return urls
 
 def test_get_models_downloads_the_release_files_into_data(run_script, tmp_path, fake_release):
     urls = fake_release
     out = run_script("get_models.py")
-    assert [u.rsplit("/", 2)[1:] for u in urls] == [["models-v1", "wiki_full.safetensors"], ["models-v1", "chat.safetensors"]]
-    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["chat.safetensors", "wiki_full.safetensors"]
-    assert "downloading wiki_full" in out and "verified" in out
+    assert [u.rsplit("/", 2)[1:] for u in urls] == [["models-v2", "wiki_long.safetensors"], ["models-v2", "chat_long.safetensors"]]
+    assert sorted(p.name for p in (tmp_path / "data").iterdir()) == ["chat_long.safetensors", "wiki_long.safetensors"]
+    assert "downloading wiki_long" in out and "verified" in out
     assert "downloading" not in run_script("get_models.py") and len(urls) == 2  # already there and matching
     run_script("get_models.py", "shakespeare_complete_bpe1024")
     assert urls[-1].endswith("/models-v1/shakespeare_complete_bpe1024.safetensors")
@@ -77,16 +78,16 @@ def test_get_models_downloads_the_release_files_into_data(run_script, tmp_path, 
         run_script("get_models.py", "nope")
 
 def test_get_models_refetches_a_local_file_that_does_not_match(run_script, tmp_path, fake_release):
-    (tmp_path / "data" / "chat.safetensors").write_bytes(b"an older upload")
-    out = run_script("get_models.py", "chat")
-    assert "doesn't match the release" in out and fake_release == [get_models.RELEASE.format("chat")]
-    assert (tmp_path / "data" / "chat.safetensors").read_bytes() == FILES["chat"]
+    (tmp_path / "data" / "chat_long.safetensors").write_bytes(b"an older upload")
+    out = run_script("get_models.py", "chat_long")
+    assert "doesn't match the release" in out and fake_release == [get_models.url("chat_long")]
+    assert (tmp_path / "data" / "chat_long.safetensors").read_bytes() == FILES["chat_long"]
 
 def test_get_models_deletes_a_corrupt_download(run_script, tmp_path, fake_release, monkeypatch):
-    monkeypatch.setitem(FILES, "chat", b"truncated")  # not what SHA256 says
+    monkeypatch.setitem(FILES, "chat_long", b"truncated")  # not what MODELS says
     with pytest.raises(SystemExit, match="doesn't match the release's SHA-256"):
-        run_script("get_models.py", "chat")
-    assert not (tmp_path / "data" / "chat.safetensors").exists()
+        run_script("get_models.py", "chat_long")
+    assert not (tmp_path / "data" / "chat_long.safetensors").exists()
 
 def test_finetune_writes_safetensors_by_default(run_script, tmp_path, tiny_model, bpe):
     import json

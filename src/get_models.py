@@ -1,23 +1,28 @@
-# Downloads trained checkpoints from the project's GitHub release into data/: the Wikipedia base model (~400MB) and
-# its chat fine-tune (~400MB) by default, or any named ones, including the small Shakespeare models (~43MB each); see
-# the README's Results and the release notes for how they were trained. Each file is checked against the SHA-256
-# GitHub records for it: a corrupt download is deleted, and a local file that doesn't match (an older upload under the
-# same name) is fetched again.
+# Downloads trained checkpoints from the project's GitHub releases into data/: by default the 2,048-token Wikipedia
+# base model and its chat fine-tune (models-v2, ~400MB each), or any named ones, including the 1,024-token originals
+# and the small Shakespeare models (models-v1); see the README's Results and the release notes for how each was
+# trained. Each file is checked against the SHA-256 GitHub records for it: a corrupt download is deleted, and a local
+# file that doesn't match (an older upload under the same name) is fetched again.
 # Usage: python src/get_models.py [names...]   then e.g. python src/serve.py
 import argparse, hashlib, os
 from common import data_path, download
 
-RELEASE = "https://github.com/andrewwilsonnew/my-llm/releases/download/models-v1/{}.safetensors"
-SHA256 = {
-    "wiki_full": "712391c53b741e0dd76e6cbd19ec1da5ef1a435dff4ca895f19d05551904430e",
-    "chat": "cbcca29087a4797267ee635b9de976c959a7d79881511cd9e31afede3ac45b2b",
-    "tiny_shakespeare_char": "cb90dbadc0b1b08c66ad23ebf6a814829bbb13e5bf08bc66a87da89dc86c0c52",
-    "tiny_shakespeare_char_nodropout": "3ddfed491c3181982bab4974d8581d912da06b08c495b15dd56884d2180f651e",
-    "tiny_shakespeare_bpe1024": "362350d16a5798aeba67a38d06c6e16c8528d3efa2e6b1522e7892db35ce01f6",
-    "shakespeare_complete_char": "7293251692cbdc1ab6d6f5bc1fba63a5963a01cfccf0fba934a552318f58868d",
-    "shakespeare_complete_bpe1024": "5defb6d2ca0c84b829403721c0eb771ac3618a7ce25a222fd22cd8347c146a1f",
+URL = "https://github.com/andrewwilsonnew/my-llm/releases/download/{}/{}.safetensors"
+MODELS = {  # name -> (release, SHA-256)
+    "wiki_long": ("models-v2", "dd19123895b28c4edab346b028edc97b2972837c32ae0c23f38fcf47bd9b7d41"),
+    "chat_long": ("models-v2", "c101e850df9eb01dcb06b973b8d147304f4afcab1c0be8d92dfe3290db37f692"),
+    "wiki_full": ("models-v1", "712391c53b741e0dd76e6cbd19ec1da5ef1a435dff4ca895f19d05551904430e"),
+    "chat": ("models-v1", "cbcca29087a4797267ee635b9de976c959a7d79881511cd9e31afede3ac45b2b"),
+    "tiny_shakespeare_char": ("models-v1", "cb90dbadc0b1b08c66ad23ebf6a814829bbb13e5bf08bc66a87da89dc86c0c52"),
+    "tiny_shakespeare_char_nodropout": ("models-v1", "3ddfed491c3181982bab4974d8581d912da06b08c495b15dd56884d2180f651e"),
+    "tiny_shakespeare_bpe1024": ("models-v1", "362350d16a5798aeba67a38d06c6e16c8528d3efa2e6b1522e7892db35ce01f6"),
+    "shakespeare_complete_char": ("models-v1", "7293251692cbdc1ab6d6f5bc1fba63a5963a01cfccf0fba934a552318f58868d"),
+    "shakespeare_complete_bpe1024": ("models-v1", "5defb6d2ca0c84b829403721c0eb771ac3618a7ce25a222fd22cd8347c146a1f"),
 }
-DEFAULT = ["wiki_full", "chat"]
+DEFAULT = ["wiki_long", "chat_long"]
+
+def url(name):
+    return URL.format(MODELS[name][0], name)
 
 def sha256(path):
     h = hashlib.sha256()
@@ -28,18 +33,18 @@ def sha256(path):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("names", nargs="*", default=DEFAULT, choices=list(SHA256),
-                   help="models to fetch (default: wiki_full and chat)")
+    p.add_argument("names", nargs="*", default=DEFAULT, choices=list(MODELS),
+                   help="models to fetch (default: wiki_long and chat_long)")
     args = p.parse_args(argv)
     for name in args.names:
         path = data_path(f"{name}.safetensors")
-        if os.path.exists(path) and sha256(path) != SHA256[name]:
+        if os.path.exists(path) and sha256(path) != MODELS[name][1]:
             print(f"{path} doesn't match the release; fetching it again")
             os.remove(path)
         if not os.path.exists(path):
             print(f"downloading {name}")
-            download(RELEASE.format(name), path)
-            if sha256(path) != SHA256[name]:
+            download(url(name), path)
+            if sha256(path) != MODELS[name][1]:
                 os.remove(path)
                 raise SystemExit(f"{name}: the download doesn't match the release's SHA-256; try again")
         print(f"{path}: {os.path.getsize(path) / 1e6:,.0f}MB, verified")
