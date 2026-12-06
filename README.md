@@ -32,7 +32,8 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
 (gitignored apart from those two texts), whatever directory they are run from: checkpoints default to `data/`,
-`serve.py` lists the models in `data/` (not the resumable `.last.pt` files), and the download scripts write there. A token cache goes beside its text.
+`serve.py` lists the models in `data/` (not the resumable `.last.pt` files), and the download scripts write there. A token cache goes beside its text. `get_wikipedia.py` and
+`get_chat_data.py` download the Hugging Face dataset revisions the results below used, so a rerun gets the same data.
 
 ## Trained models
 
@@ -173,8 +174,12 @@ python src/serve.py data/bpe.safetensors data/wiki.safetensors --port 9000
   instead of recomputing them. On an M5 that is ~3x faster for the current 23M models (186 -> 523 tokens/s) and ~8x
   for a 110M, 1024-context one (22 -> 175). When the cache holds a full context window it is rebuilt from the last
   3/4 of it; until then output is identical to the uncached path (`generate(..., use_cache=False)`).
-- A char model drops prompt characters it never saw in training instead of failing.
-- It binds to localhost. `--host 0.0.0.0` exposes it to your network with no authentication.
+- A char model drops prompt characters it never saw in training instead of failing (so does `sample.py`).
+- A chat longer than the context window loses its oldest turns whole, keeping the system prompt and room for the
+  reply, rather than being cut off mid-message.
+- A checkpoint that fails to load (a truncated download, a foreign file) shows the reason on the page.
+- It binds to localhost and answers only requests addressed to localhost, with a JSON content type, so other web
+  pages open in your browser can't use it. `--host 0.0.0.0` exposes it to your network with no authentication.
 
 ## IntelliJ IDEA / PyCharm
 

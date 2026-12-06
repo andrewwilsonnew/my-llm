@@ -7,7 +7,9 @@ import argparse, json, os
 import pyarrow.parquet as pq
 from common import data_path, download
 
-URL = "https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/main/data/{}.parquet"
+# Pinned to the dataset revision the README's runs used, so a rerun downloads the same data.
+REVISION = "f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc"
+URL = f"https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk/resolve/{REVISION}/data/{{}}.parquet"
 
 def fetch(name):
     path = data_path(f"smoltalk-{name}.parquet")

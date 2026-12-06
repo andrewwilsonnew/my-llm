@@ -99,8 +99,18 @@ function setMode(mode) {
 }
 
 async function showInfo() {
+  const name = $("ckpt").value;
   $("info").textContent = "loading…";
-  const i = await fetch("/api/info/" + encodeURIComponent($("ckpt").value)).then(r => r.json());
+  let i;
+  try {
+    const r = await fetch("/api/info/" + encodeURIComponent(name));
+    i = await r.json();
+    if (!r.ok) throw new Error(i.error);
+  } catch (e) {
+    if ($("ckpt").value === name) $("info").textContent = "error: " + e.message;
+    return;
+  }
+  if ($("ckpt").value !== name) return;  // switched again while this one loaded: its info is out of date
   const m = (i.params / 1e6).toFixed(1);
   $("info").textContent = `${i.chat ? "chat model · " : ""}${i.tokenizer} vocab ${i.vocab} · ${m}M params · ` +
     `d${i.d_model} × ${i.n_layers} layers · context ${i.seq_len} · step ${i.step} · val loss ${i.val.toFixed(3)}`;

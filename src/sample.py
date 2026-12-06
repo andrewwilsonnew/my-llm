@@ -1,6 +1,7 @@
 import argparse
 import torch
 from common import data_path, load_checkpoint, pick_device
+from tokenizer import encode_prompt
 
 def main(argv=None):
     p = argparse.ArgumentParser()
@@ -17,7 +18,7 @@ def main(argv=None):
     model.to(device).eval()
     print(f"step {ckpt['step']}, val loss {ckpt['val']:.3f}\n")
 
-    idx = torch.tensor([tok.encode(args.prompt)], device=device)
+    idx = torch.tensor([encode_prompt(tok, args.prompt)], device=device)
     out = model.generate(idx, args.tokens, temperature=args.temperature, top_k=args.top_k,
                          repetition_penalty=args.repetition_penalty)
     print(tok.decode(out[0].tolist()))

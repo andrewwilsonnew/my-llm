@@ -53,6 +53,20 @@ def encode_chat(tok, messages, generation_prompt=False):
         ids, mask = ids + head, mask + [False] * len(head)
     return ids, mask
 
+# The prompt for the model's next reply, in at most max_len tokens. A conversation longer than that loses its oldest
+# turns whole, starting again at a user turn, and keeps its system prompt: cutting it to the model's last max_len
+# tokens instead would drop the instructions and start mid-message. The latest message is always kept.
+def chat_prompt(tok, messages, max_len):
+    system = [m for m in messages[:1] if m["role"] == "system"]
+    turns = messages[len(system):]
+    while True:
+        ids = encode_chat(tok, system + turns, generation_prompt=True)[0]
+        if len(ids) <= max_len or len(turns) <= 1:
+            return ids
+        turns = turns[1:]
+        while len(turns) > 1 and turns[0]["role"] != "user":
+            turns = turns[1:]
+
 # Cuts a conversation to fit max_len tokens by keeping whole turns from the start, up to the last assistant reply that
 # fits, so no example ends mid-answer. None if not even the first reply fits.
 def fit_chat(tok, messages, max_len):

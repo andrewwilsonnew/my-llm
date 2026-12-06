@@ -116,3 +116,20 @@ def test_finetune_with_the_same_seed_gives_the_same_model(run_script, tmp_path, 
     # Same new role-token rows, batch order and updates. Exact on CPU; Apple GPU kernels vary by ~1e-8 between runs,
     # while an unseeded run differs by far more.
     assert all(torch.allclose(a[k], b[k], rtol=0, atol=1e-6) for k in a)
+
+# serve.py's chat prompt: a conversation too long for the context loses whole old turns, never the system prompt.
+
+def test_chat_prompt_drops_oldest_turns_but_keeps_the_system_prompt(chat_tok):
+    from chat import chat_prompt
+    system = {"role": "system", "content": "Answer in French."}
+    turns = [{"role": r, "content": f"{r} turn {i} " + "word " * 20} for i in range(6) for r in ("user", "assistant")]
+    turns.append({"role": "user", "content": "And now?"})
+    whole = encode_chat(chat_tok, [system, *turns], generation_prompt=True)[0]
+    assert chat_prompt(chat_tok, [system, *turns], len(whole)) == whole  # fits: unchanged
+    ids = chat_prompt(chat_tok, [system, *turns], len(whole) // 2)
+    text = decode(chat_tok, ids)
+    assert len(ids) <= len(whole) // 2
+    assert text.startswith("<|system|>\nAnswer in French.\n<|user|>\nuser turn")  # system, then a whole user turn
+    assert "user turn 0" not in text and text.endswith("And now?\n<|assistant|>\n")
+    # Even a limit too small for anything keeps the latest message to answer.
+    assert decode(chat_tok, chat_prompt(chat_tok, [system, *turns], 5)).endswith("And now?\n<|assistant|>\n")

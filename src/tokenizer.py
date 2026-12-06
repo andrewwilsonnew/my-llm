@@ -62,6 +62,13 @@ class BPETokenizer:
     def state(self):
         return {"kind": "bpe", "json": self.tok.to_str()}
 
+# Encodes a prompt to generate from. A char tokenizer can't encode characters it never saw in training, so those are
+# dropped rather than failing; an empty prompt becomes a newline, so there is always something to continue.
+def encode_prompt(tok, text):
+    if isinstance(tok, CharTokenizer):
+        text = "".join(c for c in text if c in tok.stoi)
+    return tok.encode(text) or tok.encode("\n")
+
 # Rebuilds the tokenizer stored in a checkpoint; checkpoints from before tokenizer.py only stored "chars".
 def from_checkpoint(ckpt):
     s = ckpt.get("tokenizer") or {"kind": "char", "chars": ckpt["chars"]}
