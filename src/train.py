@@ -5,7 +5,7 @@ import torch
 from model import Config, GPT
 from tokenizer import EOT, BPETokenizer, CharTokenizer, from_checkpoint
 from common import (Windows, add_speed_args, atomic_save, cosine_schedule, data_path, make_optimizer, pick_device,
-                    rng_state, set_rng_state, speed_setup, train_step)
+                    read_checkpoint, rng_state, set_rng_state, speed_setup, train_step)
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
@@ -179,7 +179,7 @@ class Corpus:
 def main(argv=None):
     args = parse_args(argv)
     torch.manual_seed(args.seed)  # the same command gives the same run: initial weights, dropout
-    ckpt = torch.load(args.resume) if args.resume else None
+    ckpt = read_checkpoint(args.resume) if args.resume else None
     if ckpt and "opt" not in ckpt:
         raise SystemExit(f"{args.resume} has no optimizer state: resume from the <out>.last.pt checkpoint, which does")
     corpus = Corpus(args.text, args.val_frac, args.bpe, args.bpe_chars, from_checkpoint(ckpt) if ckpt else None)

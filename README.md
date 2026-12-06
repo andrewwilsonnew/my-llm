@@ -26,11 +26,29 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
+| `src/get_models.py` | Downloads the trained Wikipedia and chat models from the GitHub release |
+| `src/export.py` | Converts `.pt` checkpoints to `.safetensors` for sharing |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
 (gitignored apart from those two texts), whatever directory they are run from: checkpoints default to `data/`,
-`serve.py` lists `data/*.pt`, and the download scripts write there. A token cache goes beside its text.
+`serve.py` lists `data/*.pt` and `data/*.safetensors`, and the download scripts write there. A token cache goes beside its text.
+
+## Trained models
+
+The full-Wikipedia base model and its chat fine-tune (see Results) are on the
+[models-v1 release](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1), ~400MB each:
+
+```sh
+python src/get_models.py      # -> data/wiki_full.safetensors, data/chat.safetensors
+python src/serve.py           # chat with chat.safetensors, or complete text with wiki_full.safetensors
+```
+
+They are `.safetensors` files: the weights as plain tensors, with the config, tokenizer and training stats as JSON in
+the header, so loading one runs no code (a `.pt` checkpoint is a pickle). Every script that reads a checkpoint takes
+either format; `python src/export.py data/<name>.pt` converts one. They hold no optimizer state, so they sample, serve
+and fine-tune but don't resume. The base model was trained on English Wikipedia text (CC BY-SA 4.0), the chat model
+also on smol-smoltalk (Apache 2.0).
 
 ## Usage
 
