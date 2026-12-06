@@ -11,6 +11,8 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      coverage: ${{ steps.total.outputs.coverage }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -22,4 +24,38 @@ jobs:
       # requirements-dev.txt then finds torch already installed and adds the rest.
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      # Coverage includes the scripts the tests run as subprocesses (see .coveragerc).
+      - run: python -m pytest -q --cov --cov-report=term --cov-report=html
+      - name: Coverage summary
+        if: always()
+        run: |
+          echo '## Coverage' >> "$GITHUB_STEP_SUMMARY"
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - id: total
+        run: echo "coverage=$(python -m coverage report --format=total)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-html
+          path: htmlcov/
+
+  # The README's coverage badge reads coverage.json from the `badges` branch (one commit, overwritten on each main
+  # push) through shields.io, so it needs no outside coverage service.
+  badge:
+    needs: pytest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          PCT: ${{ needs.pytest.outputs.coverage }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          color=$([ "$PCT" -ge 90 ] && echo brightgreen || ([ "$PCT" -ge 85 ] && echo yellowgreen || echo red))
+          mkdir badges && cd badges
+          echo "{\"schemaVersion\": 1, \"label\": \"coverage\", \"message\": \"$PCT%\", \"color\": \"$color\"}" > coverage.json
+          git init -q -b badges
+          git add coverage.json
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Coverage $PCT%"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" badges

@@ -1,6 +1,7 @@
 # my-llm
 
 [![tests](https://github.com/andrewwilsonnew/my-llm/workflows/tests/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/coverage.json)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
@@ -29,7 +30,7 @@ are included; both are public domain.
 
 ```sh
 uv venv --python 3.15 .venv && source .venv/bin/activate   # or python -m venv .venv
-uv pip install -r requirements-dev.txt                       # requirements.txt plus pytest
+uv pip install -r requirements-dev.txt                       # requirements.txt plus pytest, pytest-cov
 cd src
 python train.py shakespeare.txt                                    # char model, 2,500 steps -> ckpt.pt
 python train.py shakespeare_complete.txt --bpe 1024 --out bpe.pt   # byte-level BPE with a 1,024-token vocab
@@ -156,9 +157,12 @@ Shakespeare training run, the test suite) load `.env`, which holds only non-secr
 
 ```sh
 python -m pytest        # from the repo root; pytest.ini puts src/ on the path
+python -m pytest --cov  # with line coverage, including the scripts tests run as subprocesses (.coveragerc)
 ```
 
-GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch).
+GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with
+coverage: a per-file table in the run's summary page and the HTML report as the `coverage-html` artifact.
+The run fails below 85% (`fail_under` in `.coveragerc`); the README badge shows main's latest figure.
 
 The suite checks invariants whose bugs would give plausible but wrong results rather than errors, on tiny random
 models and synthetic text, with no downloads or checkpoints:
