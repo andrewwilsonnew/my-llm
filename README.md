@@ -239,8 +239,11 @@ Defaults (d_model 384, 6 layers, 6 heads, ~10.6M params plus embeddings, dropout
 | Complete works | BPE 1,024 | **1.853** |
 | 1% Wikipedia (stopped at step 750 of 7,000) | BPE 32,768, dropout 0 | 1.869 |
 
-Their checkpoints keep only the weights (the optimizer state was stripped), so they sample and serve but can't be
-resumed.
+The four Shakespeare models are on the [models-v1 release](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1)
+as `tiny_shakespeare_char`, `tiny_shakespeare_bpe1024`, `shakespeare_complete_char` and `shakespeare_complete_bpe1024`
+(plus `tiny_shakespeare_char_nodropout`, the overfitting run below), e.g. `python src/get_models.py
+shakespeare_complete_bpe1024`. They hold only the weights, so they sample and serve but can't be resumed. The 1%
+Wikipedia checkpoint wasn't kept.
 
 Without dropout the Tiny Shakespeare model memorises: train loss falls to 0.09 while val loss rises to 4.0.
 A 57M-parameter model (d768, 8 layers) on the complete works overfit after ~1,500 steps (best 1.901 bits/char).
