@@ -85,3 +85,19 @@ def test_short_train_text_is_a_clear_error(run_script, tmp_path, tiny_text):
     (tmp_path / "t.txt").write_text(tiny_text)
     with pytest.raises(SystemExit, match="train text too short for --batch 100000"):
         run_script("train.py", "t.txt", 5, *TINY[:-4], "--batch", 100000)
+
+def test_resumed_run_matches_an_uninterrupted_one(run_script, tmp_path, tiny_text, monkeypatch):
+    # Keep a copy of .last.pt from the step-0 eval, then resume from it: with dropout on, the resumed run only matches
+    # if it restores the random state (dropout masks), as well as the weights, optimizer, schedule and data position.
+    import shutil
+    import common, train
+    def save_and_keep(obj, path):
+        common.atomic_save(obj, path)
+        if path.endswith(".last.pt") and obj["step"] == 0:
+            shutil.copy(path, tmp_path / "step0.last.pt")
+    monkeypatch.setattr(train, "atomic_save", save_and_keep)
+    (tmp_path / "t.txt").write_text(tiny_text)
+    flags = ["t.txt", 12, *TINY[:-2], "--dropout", 0.2]
+    whole = losses(run_script("train.py", *flags, "--out", "a.pt"))
+    resumed = losses(run_script("train.py", *flags, "--resume", "step0.last.pt", "--out", "b.pt"))
+    assert resumed == whole[1:] and len(whole) == 2  # the step-11 eval: identical train and val loss

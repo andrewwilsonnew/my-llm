@@ -58,8 +58,9 @@ Training visits the text as non-overlapping `--seq-len` windows, each once per p
 random offsets, which would leave ~37% of the data unseen after a pass's worth of steps. Val loss is measured on the
 same fixed windows every time. At each eval `<out>.last.pt` is saved with the latest weights and the position in the
 data, alongside `<out>` for the best val loss; `--resume <out>.last.pt` continues exactly where a run stopped.
-Only `.last.pt` holds the optimizer and schedule state (twice the weights' size); `<out>` has just what sampling,
-serving and fine-tuning need, so it is about a third the size.
+Only `.last.pt` holds the optimizer, schedule and random-number state (twice the weights' size), so a resumed run
+draws the same dropout masks as an uninterrupted one; `<out>` has just what sampling, serving and fine-tuning need,
+so it is about a third the size.
 Speed flags: `--batch` (sequences per forward pass, default 32), `--accum` (forward passes per optimizer step, default 1),
 `--bf16` and `--compile` (both on by default with CUDA, off otherwise; `--no-bf16` / `--no-compile` turn them off).
 
@@ -186,7 +187,7 @@ models and synthetic text, with no downloads or checkpoints:
 - the chat template: what the loss mask trains on, cutting at reply boundaries, vocab growth keeping old weights tied
 - the window sampler covers each window once per pass and resumes in order
 - back-matter stripping keeps real content (bibliographies, list-only articles)
-- `train.py` gives the same run for the same command (and seed), keeps optimizer state out of the best checkpoint,
+- `train.py` gives the same run for the same command (and seed), and a resumed run matches an uninterrupted one, keeps optimizer state out of the best checkpoint,
   explains texts too short to train or validate on, holds out every Nth document for val, resumes from `.last.pt` and from old-format checkpoints, and
   trains the BPE on pieces spread through the text (`--bpe-chars`), not its start
 - `finetune.py` still writes its output when val never beats the base model; its batches cover every conversation
