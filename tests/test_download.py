@@ -8,29 +8,37 @@ from common import download
 
 DATA = bytes(range(256)) * 400  # 100KB
 
-def flaky_server(supports_range):
-    calls = []
+def serve_once(handler_get):  # a local server whose GET is handler_get(handler); returns it and the requests' Range headers
+    ranges = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            start = int(self.headers["Range"][6:-1]) if supports_range and self.headers.get("Range") else 0
-            calls.append(start)
-            body = DATA[start:]
-            self.send_response(206 if start else 200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if len(calls) == 1:  # first attempt: send half, then drop the connection
-                self.wfile.write(body[:len(body) // 2])
-                self.close_connection = True
-                return
-            self.wfile.write(body)
+            ranges.append(self.headers.get("Range"))
+            handler_get(self, len(ranges))
 
         def log_message(self, *a):
             pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, calls
+    return srv, ranges
+
+# A server whose first response breaks off halfway; later ones are whole. Returns it and each request's start offset.
+def flaky_server(supports_range):
+    starts = []
+    def get(h, n):
+        start = int(h.headers["Range"][6:-1]) if supports_range and h.headers.get("Range") else 0
+        starts.append(start)
+        body = DATA[start:]
+        h.send_response(206 if start else 200)
+        h.send_header("Content-Length", str(len(body)))
+        h.end_headers()
+        if n == 1:  # first attempt: send half, then drop the connection
+            h.wfile.write(body[:len(body) // 2])
+            h.close_connection = True
+            return
+        h.wfile.write(body)
+    return serve_once(get)[0], starts
 
 @pytest.mark.parametrize("supports_range", [True, False])
 def test_download_retries_and_resumes(tmp_path, monkeypatch, supports_range):
@@ -49,21 +57,6 @@ def test_download_gives_up_without_leaving_a_bad_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         download("http://127.0.0.1:9/nothing-listens-here", str(tmp_path / "f.bin"), attempts=2, timeout=2)
     assert not (tmp_path / "f.bin").exists()
-
-def serve_once(handler_get):  # a local server whose GET is handler_get(handler); returns it and the requests' Range headers
-    ranges = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            ranges.append(self.headers.get("Range"))
-            handler_get(self, len(ranges))
-
-        def log_message(self, *a):
-            pass
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, ranges
 
 def test_download_finishes_a_complete_part_file_the_server_has_nothing_more_for(tmp_path):
     # Killed between the last byte and the rename: the .part is whole, so a Range request gets 416, not an error.

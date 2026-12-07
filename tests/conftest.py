@@ -40,6 +40,14 @@ def chat_tok(bpe):  # the tiny BPE plus the chat role tokens
     tok.add_special([EOT, *ROLES.values()])
     return tok
 
+# serve.main() with a server that returns at once instead of serving forever, so a test can call main() and then look
+# at what it set up.
+@pytest.fixture
+def no_server(monkeypatch):
+    import serve
+    monkeypatch.setattr(serve, "CKPTS", {})
+    monkeypatch.setattr(serve, "ThreadingHTTPServer", lambda *a: type("NoServer", (), {"serve_forever": lambda s: None})())
+
 # Runs one of the project's scripts as the user would, from a temporary directory, by calling its main() with the
 # arguments, and returns what it printed. In-process rather than a new Python per run: no torch start-up each time.
 # Its data/ folder (default paths, downloads) is tmp_path/data, apart from the working directory.

@@ -1,0 +1,9 @@
+{
+  "path": ["src", "tests", "pod"],
+  "minTokens": 40,
+  "minLines": 4,
+  "threshold": 1,
+  "reporters": ["console", "json"],
+  "output": "jscpd-report",
+  "ignore": ["**/__pycache__/**"]
+}
