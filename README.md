@@ -369,6 +369,11 @@ far that is from using it well: in three samples each neither model said "Margue
 `chat_long` answered the Nile in 2 of 6 samples against `chat`'s 5 of 6. At 100M parameters, the right answer is
 more likely than before, not yet likely.
 
+### Next
+
+[docs/plan-1b.md](docs/plan-1b.md) is a costed plan for a 1B-parameter model on 36B tokens of FineWeb-Edu for about
+£1,000, with GPT-2's tokenizer, and the changes expected to get the most from that money.
+
 ## License
 
 MIT; see [LICENSE](LICENSE). The Shakespeare texts are public domain.
