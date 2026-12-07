@@ -372,7 +372,8 @@ more likely than before, not yet likely.
 ### Next
 
 [docs/plan-1b.md](docs/plan-1b.md) is a costed plan for a 1B-parameter model on 36B tokens of FineWeb-Edu for about
-£1,000, with GPT-2's tokenizer, and the changes expected to get the most from that money.
+£1,000, with GPT-2's tokenizer, the changes expected to get the most from that money, a maths and code data mix,
+and tools for the model (a calculator, Wikipedia lookup, MCP, a Python runner).
 
 ## License
 
