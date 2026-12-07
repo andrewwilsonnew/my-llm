@@ -226,10 +226,8 @@ def test_a_form_post_cannot_start_a_generation(server):
         urllib.request.urlopen(req, timeout=30)
     assert e.value.code == 415
 
-def test_serving_the_network_accepts_any_host(tmp_path, monkeypatch):
+def test_serving_the_network_accepts_any_host(tmp_path, no_server):
     (tmp_path / "a.pt").touch()
-    monkeypatch.setattr(serve, "CKPTS", {})
-    monkeypatch.setattr(serve, "ThreadingHTTPServer", lambda *a: type("NoServer", (), {"serve_forever": lambda s: None})())
     serve.main([str(tmp_path / "a.pt"), "--host", "0.0.0.0"])
     assert serve.local_only is False
     serve.main([str(tmp_path / "a.pt")])

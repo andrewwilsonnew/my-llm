@@ -3,6 +3,9 @@
 [![tests](https://github.com/andrewwilsonnew/my-llm/workflows/tests/badge.svg)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/coverage.json)](https://github.com/andrewwilsonnew/my-llm/actions/workflows/tests.yml)
 [![lines of code](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/loc.json)](src)
+[![duplication](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/andrewwilsonnew/my-llm/badges/duplication.json)](.jscpd.json)
+[![ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![models](https://img.shields.io/github/v/release/andrewwilsonnew/my-llm?label=models)](https://github.com/andrewwilsonnew/my-llm/releases)
 [![license](https://img.shields.io/github/license/andrewwilsonnew/my-llm)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![pytorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
@@ -204,6 +207,7 @@ Shakespeare training run, the test suite) load `.env`, which holds only non-secr
 python -m pytest        # from the repo root (or uv run pytest); pyproject.toml puts src/ on the path
 python -m pytest --cov  # with line coverage, including serve.py running as a real server
 ruff check src tests    # bug-finding lint rules (pyflakes, bugbear); CI runs it too
+npx jscpd               # copy-paste detector (.jscpd.json): CI fails above 1% duplicated lines
 ```
 
 GitHub Actions runs the suite on every push (`.github/workflows/tests.yml`: Python 3.15, CPU-only torch), with

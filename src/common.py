@@ -83,15 +83,10 @@ def download(url, path, attempts=5, timeout=60):
             if expected is not None and os.path.getsize(part) != expected:
                 raise OSError(f"incomplete download: {os.path.getsize(part)} of {expected} bytes")
             os.rename(part, path)
-        except urllib.error.HTTPError as e:
-            if e.code == 416 and have:  # nothing left to send: the .part was already complete (killed before rename)
-                os.rename(part, path)
+        except OSError as e:  # HTTP errors, URLError, timeouts and dropped connections are all OSErrors
+            if isinstance(e, urllib.error.HTTPError) and e.code == 416 and have:
+                os.rename(part, path)  # nothing left to send: the .part was already complete (killed before rename)
                 continue
-            if attempt == attempts - 1:
-                raise
-            print(f"download of {os.path.basename(path)} failed ({e}); retrying in {2 ** attempt}s", flush=True)
-            time.sleep(2 ** attempt)
-        except OSError as e:  # URLError, timeouts and dropped connections are all OSErrors
             if attempt == attempts - 1:
                 raise
             print(f"download of {os.path.basename(path)} failed ({e}); retrying in {2 ** attempt}s", flush=True)

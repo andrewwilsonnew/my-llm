@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       coverage: ${{ steps.total.outputs.coverage }}
+      duplication: ${{ steps.duplication.outputs.percent }}
     steps:
       - uses: actions/checkout@v7
       # Python 3.15 (.python-version) and the locked dependencies; uv.lock pins CPU-only torch on Linux.
@@ -22,6 +23,11 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check src tests  # bug-finding rules only; see [tool.ruff] in pyproject.toml
       - run: uv run shellcheck pod/*.sh  # the scripts a training pod runs
+      # Copy-paste detector over src/, tests/ and pod/ (.jscpd.json): fails above 1% duplicated lines.
+      - id: duplication
+        run: |
+          npx --yes jscpd@4.3.0
+          echo "percent=$(python3 -c "import json; print(json.load(open('jscpd-report/jscpd-report.json'))['statistics']['total']['percentage'])")" >> "$GITHUB_OUTPUT"
       # Coverage includes serve.py, which the tests run as a real server in a subprocess (see [tool.coverage]).
       - run: uv run pytest -q --cov --cov-report=term --cov-report=html
       - name: Coverage summary
@@ -37,7 +43,7 @@ jobs:
           name: coverage-html
           path: htmlcov/
 
-  # The README's coverage and lines-of-code badges read coverage.json and loc.json from the `badges` branch (one commit, overwritten on each main
+  # The README's coverage, lines-of-code and duplication badges read their JSON from the `badges` branch (one commit, overwritten on each main
   # push) through shields.io, so it needs no outside coverage service.
   badge:
     needs: pytest
@@ -49,6 +55,7 @@ jobs:
       - uses: actions/checkout@v7
       - env:
           PCT: ${{ needs.pytest.outputs.coverage }}
+          DUP: ${{ needs.pytest.outputs.duplication }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Non-blank lines: the code (src/ Python and the web page) and the tests.
@@ -59,7 +66,9 @@ jobs:
           mkdir "$RUNNER_TEMP/badges" && cd "$RUNNER_TEMP/badges"
           echo "{\"schemaVersion\": 1, \"label\": \"coverage\", \"message\": \"$PCT%\", \"color\": \"$color\"}" > coverage.json
           echo "{\"schemaVersion\": 1, \"label\": \"lines of code\", \"message\": \"$code + $tests tests\", \"color\": \"blue\"}" > loc.json
+          dupcolor=$(awk "BEGIN {print ($DUP < 0.5) ? \"brightgreen\" : \"green\"}")  # the check fails above 1%
+          echo "{\"schemaVersion\": 1, \"label\": \"duplication\", \"message\": \"$DUP%\", \"color\": \"$dupcolor\"}" > duplication.json
           git init -q -b badges
-          git add coverage.json loc.json
+          git add coverage.json loc.json duplication.json
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Coverage $PCT%, $code + $tests lines"
           git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" badges
