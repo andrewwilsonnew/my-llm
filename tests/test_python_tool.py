@@ -11,7 +11,7 @@ def test_the_container_is_locked_down():
     cmd = command("box", "img", 7)
     for flag in (["--network", "none"], ["--read-only"], ["--user", "65534:65534"], ["--cap-drop", "ALL"],
                  ["--security-opt", "no-new-privileges"], ["--memory", "256m"], ["--memory-swap", "256m"],
-                 ["--pids-limit", "64"], ["--init"], ["--rm"], ["--name", "box"]):
+                 ["--pids-limit", "64"], ["--init"], ["--rm"], ["--name", "box"], ["--pull", "never"]):
         assert any(cmd[i:i + len(flag)] == flag for i in range(len(cmd))), flag
     assert cmd[cmd.index("img"):] == ["img", "timeout", "-s", "KILL", "7", "python", "-I", "-"]
     assert "/tmp:rw,size=16m,noexec" in cmd

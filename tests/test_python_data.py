@@ -45,7 +45,8 @@ def test_get_python_data_adds_to_the_wiki_mix(run_script, tmp_path):
 
 @pytest.mark.skipif(not docker_up, reason="needs a running Docker")
 def test_output_is_what_the_sandbox_returns():
-    from tools.python import run_python
+    from tools.python import available, run_python
+    assert available() == (True, "")  # pulls the image if it isn't here, as serve.py does before offering the tool
     r = random.Random(2)
     for kind in KINDS:
         code = kind(r)[1]
