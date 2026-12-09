@@ -266,7 +266,23 @@ python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensor
   Validation's articles (a twentieth, by a hash of the title) are never trained on, and `evaluate.py wiki` asks
   about those: did the reply look something up, look up that article, and quote its opening.
 
-Not trained yet: `chat_calc` looks up none of 10 such questions, as expected of a model never shown the tool.
+`pod/wiki.sh` on a Runpod RTX 4090 ($0.89/h, Secure Cloud) took 34 minutes and about $0.50, of which the fine-tune
+was 114 seconds (875 steps of 16 conversations; val 2.249 -> **0.358**). On 200 questions about held-out articles,
+greedy (`python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensors`):
+
+| | looked something up | looked up that article | quoted its opening |
+|---|---|---|---|
+| `chat_long` | 0 | 0 | 0 |
+| `chat_wiki` | 199 | 172 | 153 |
+
+And arithmetic, as in the Calculator section (20 questions of each kind): `chat_wiki` 182 of 200 against
+`chat_calc`'s 191, having seen half as many calculator conversations; its plain sums dropped most (13 of 20).
+
+The questions follow the training templates, with the title written as it is. Asked freely it does less well:
+"Tell me about albedo." looked up "Energizing" and quoted a paragraph about Schick razors, and "Write a haiku about
+autumn." looked up Autumn instead of writing one. It calls a tool for almost everything, since the only
+conversations it saw without one were the 2,000 smoltalk ones; examples where it should answer unaided are the next
+thing the data needs.
 
 ## Web UI
 
