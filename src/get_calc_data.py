@@ -1,11 +1,13 @@
 # Builds data/calc_train.jsonl and data/calc_val.jsonl for finetune.py: conversations that teach a chat model to call
-# the calculator (tools/calculator.py) for arithmetic, mixed with a quarter as many short ordinary smoltalk conversations
-# (from get_chat_data.py) so it keeps chatting as before. Short ones because they are most of the tokens even so: a
-# calculator conversation is ~65 tokens, a smoltalk one ~830 on average, and the long ones also set the memory needed. The calculator conversations are generated from templates: questions with random
-# numbers, the call that answers them, the calculator's result, and a reply that uses it. Replies quote the result as
-# the calculator gave it, never reworked (rounded, or with thousands commas): a 100M model copies digits reliably but
-# gets reworking them wrong. Sums of money round in the call instead, as round(x, 2). Smoltalk conversations that
-# ask for arithmetic are left out: their replies do it unaided, which is what the calculator replaces.
+# the calculator (tools/calculator.py) for arithmetic, mixed with a quarter as many short ordinary smoltalk
+# conversations (from get_chat_data.py) so it keeps chatting as before. Short ones because they are most of the tokens
+# even so: a calculator conversation is ~65 tokens, a smoltalk one ~830 on average, and the long ones also set the
+# memory needed. Smoltalk conversations that ask for arithmetic are left out: their replies do it unaided, which is
+# what the calculator replaces.
+# The calculator conversations are generated from templates: questions with random numbers, the call that answers
+# them, the calculator's result, and a reply that uses it. Replies quote the result as the calculator gave it, never
+# reworked (rounded, or with thousands commas): a model copies digits from its context far more reliably than it
+# reworks them. Sums of money round in the call instead, as round(x, 2).
 # Usage: python src/get_calc_data.py [--train 8000] [--val 400] [--chat-share 0.25] [--chat-chars 2000]   (after get_chat_data.py)
 import argparse, json, os, random, re
 from common import data_path

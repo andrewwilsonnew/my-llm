@@ -182,7 +182,7 @@ class GPT(nn.Module):
     # temperature < 1 sharpens the distribution (safer, more repetitive); top_k bans all but the k likeliest tokens.
     # repetition_penalty > 1 makes tokens already in the last repeat_window tokens less likely (the CTRL / Hugging Face
     # form): a positive logit is divided by it, a negative one multiplied, so either way the token loses ground.
-    # Small models loop easily ("the Louvre Museum, and the Louvre Museum"); 1.1-1.2 curbs that, while much higher
+    # Models loop easily ("the Louvre Museum, and the Louvre Museum"); 1.1-1.2 curbs that, while much higher
     # starts banning words an answer needs, like "France" in one about France. The window keeps a long text free to
     # reuse words from far back, and includes the prompt, so the model doesn't just parrot it. no_penalty_ids (e.g.
     # EOT and chat role markers) are never penalised, since a prompt full of them must not stop the model ending.

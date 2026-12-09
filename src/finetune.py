@@ -9,7 +9,7 @@ from common import (add_speed_args, cosine_schedule, data_path, load_checkpoint,
 # Supervised fine-tuning (SFT) for chat: continues training a base checkpoint on conversations, with the loss only on
 # the assistant's replies. Pretraining taught the model language and facts; this teaches it the turn-taking format,
 # to answer rather than continue the user's text, and to stop (EOT) when the answer is done. It changes how the model
-# talks, not what it knows: a small model's facts stay as unreliable as they were.
+# talks, not what it knows: its facts stay as reliable, or unreliable, as pretraining left them.
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
