@@ -443,4 +443,9 @@ and tools for the model (a calculator, Wikipedia lookup, MCP, a Python runner).
 
 ## License
 
-MIT; see [LICENSE](LICENSE). The Shakespeare texts are public domain.
+Apache 2.0; see [LICENSE](LICENSE). Anyone who redistributes this code or the trained models, changed or not, must
+include the license and the [NOTICE](NOTICE) file crediting this project, and mark the files they changed. Versions
+published before 2026-12-09 were MIT, and copies taken under MIT stay MIT.
+
+The Shakespeare texts are public domain. The models are trained on Wikipedia (CC BY-SA 4.0) and smol-smoltalk
+(Apache 2.0) text, whose own terms apply to that data.
