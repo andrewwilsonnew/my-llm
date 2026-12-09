@@ -22,6 +22,10 @@ def opening(text, chars=120):  # sentences from the start of text, at least char
     sentences = SENTENCE.split(text)
     return " ".join(sentences[:1 if len(sentences[0]) >= chars else 2])
 
+# The call has a space before the title, "wikipedia( Albedo)": the question has one before it too ("about Albedo"),
+# and a word's tokens after a space aren't its tokens after a bracket (" albedo" is one token, "(albedo" is "(", "al",
+# "bedo"). Without the space the model must re-spell the title's first word as it copies it, and that is where the
+# first chat_wiki went wrong in all 28 of the 200 lookups it got wrong ("Iris Yamashita" became "Eris Yamashita").
 # Titles that read as a subject of a question: no "List of ...", disambiguation pages or bracketed qualifiers.
 def titles(db, val):
     rows = db.execute("SELECT title FROM articles WHERE length(lead) >= 150 ORDER BY title").fetchall()
@@ -32,7 +36,7 @@ def lookup_conversation(r, db, title):
     result = lookup(db, title)
     text = result[len(title) + 2:]  # after "Title: "
     return [{"role": "user", "content": r.choice(QUESTIONS).format(title)},
-            {"role": "assistant", "content": r.choice(LEAD_INS), "tool_call": f"wikipedia({title})"},
+            {"role": "assistant", "content": r.choice(LEAD_INS), "tool_call": f"wikipedia( {title})"},
             {"role": "tool", "content": result},
             {"role": "assistant", "content": r.choice(OPENINGS) + opening(text)}]
 
