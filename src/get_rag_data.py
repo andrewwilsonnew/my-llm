@@ -7,11 +7,11 @@
 # other articles' paragraphs, and reply that the passages don't say, so the model doesn't make an answer up from
 # whatever is retrieved. SQuAD's validation split, whose articles train never has, gives the validation file.
 # Usage: python src/get_rag_data.py [--train 8000] [--val 400] [--none 0.15]   (after get_wiki_data.py)
-import argparse, json, os, random
+import argparse, random
 import pyarrow.parquet as pq
 from common import data_path, download
 from get_calc_data import SYSTEMS
-from get_wiki_data import SENTENCE
+from get_wiki_data import SENTENCE, add_to_mix
 from rag.prompt import RAG_CHARS, passages, query
 
 REVISION = "7b6d24c440a36b6815f21b70d25016731768db1f"  # pinned, so a rerun gets the same questions
@@ -83,19 +83,10 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
     for name, split, n, seed in (("val", "validation", args.val, args.seed + 1), ("train", "train", args.train, args.seed)):
-        mix = data_path(f"wiki_{name}.jsonl")
-        if not os.path.exists(mix):
-            raise SystemExit(f"{mix} not found: run get_wiki_data.py first")
-        rows = [json.loads(line) for line in open(mix, encoding="utf-8")]
-        new = [{"messages": m} for m in reading(squad(split), n, args.none, seed)]
-        rows += new
-        random.Random(seed).shuffle(rows)
-        out = data_path(f"rag_{name}.jsonl")
-        with open(out + ".part", "w", encoding="utf-8") as f:
-            f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
-        os.rename(out + ".part", out)
-        print(f"{out}: {len(new):,} reading conversations (passages up to {RAG_CHARS:,} characters) and "
-              f"{len(rows) - len(new):,} from {os.path.basename(mix)}")
+        new = reading(squad(split), n, args.none, seed)
+        out, mixed = add_to_mix(name, new, "rag", seed)
+        print(f"{out}: {len(new):,} reading conversations (passages up to {RAG_CHARS:,} characters) and {mixed:,} from "
+              f"wiki_{name}.jsonl")
 
 if __name__ == "__main__":
     main()
