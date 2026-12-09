@@ -178,6 +178,8 @@ python src/finetune.py data/chat_long.safetensors --data data/calc_train.jsonl -
 python src/serve.py data/chat_calc.safetensors
 ```
 
+`pod/calc.sh` does all of this, and the evaluations below, on a Runpod GPU.
+
 - **The call.** The template gains a `<|tool_call|>` token and a `<|tool|>` role. An assistant message can end with
   `<|tool_call|>calculator(347 * 29)` and a newline instead of `<|endoftext|>`; `serve.py` stops the model there, runs
   the call, adds the result as a `<|tool|>` message and lets the model write a new assistant message that uses it.
