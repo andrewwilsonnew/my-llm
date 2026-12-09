@@ -276,22 +276,25 @@ python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensor
   Validation's articles (a twentieth, by a hash of the title) are never trained on, and `evaluate.py wiki` asks
   about those: did the reply look something up, look up that article, and quote its opening.
 
-A first run, before the space and the no-tool conversations (`wikipedia(title)`, 2,000 smoltalk ones), on a Runpod
-RTX 4090 ($0.89/h, Secure Cloud) took 34 minutes and about $0.50, of which the fine-tune was 114 seconds (875 steps of 16 conversations; val 2.249 -> **0.358**). On 200 questions about held-out articles,
-greedy (`python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensors`):
+`pod/wiki.sh` on a Runpod RTX 4090 ($0.89/h, Secure Cloud) took 23 minutes and about $0.34, of which the fine-tune
+was 106 seconds (1,137 steps of 16 conversations; val 2.046 -> 0.714, on a validation set that is now mostly
+smoltalk, so not comparable with the first run's). Greedy (`python src/evaluate.py wiki data/chat_long.safetensors
+data/chat_wiki.safetensors`), on 200 questions about held-out articles, and the replies that called a tool on 100
+ordinary held-out smoltalk requests and on 40 short creative ones ("Write a haiku about autumn."):
 
-| | looked something up | looked up that article | quoted its opening |
-|---|---|---|---|
-| `chat_long` | 0 | 0 | 0 |
-| `chat_wiki`, first run | 199 | 172 | 153 |
+| | looked something up | looked up that article | quoted its opening | tool, ordinary | tool, creative |
+|---|---|---|---|---|---|
+| `chat_long` | 0 | 0 | 0 | 0 | 0 |
+| first run | 199 | 172 | 153 | 3 | 27 |
+| `chat_wiki` | 198 | **194** | 155 | **0** | **7** |
 
-And arithmetic, as in the Calculator section (20 questions of each kind): 182 of 200 against
-`chat_calc`'s 191, having seen half as many calculator conversations; its plain sums dropped most (13 of 20).
+Arithmetic, as in the Calculator section: **191 of 200**, the same as `chat_calc`, against the first run's 182.
 
-Asked freely it did less well. "Tell me about albedo." looked up "Energizing" and quoted a paragraph about Schick
-razors (the tokens problem above: lowercase as such made no difference, 37 of 40 held-out titles right lowercase
-against 39 as written). And it called a tool on 27 of 40 short creative requests ("Write a haiku about autumn."
-looked up Autumn), though on only 3 of 100 ordinary smoltalk ones; `evaluate.py wiki` now counts both.
+The first run called `wikipedia(title)` with no space and mixed in 2,000 smoltalk conversations, any kind; it took
+34 minutes and about $0.50. Asked freely, "Tell me about albedo." looked up "Energizing" and quoted a paragraph about
+Schick razors (the tokens problem above: lowercase as such made no difference, 37 of 40 held-out titles right
+lowercase against 39 as written), and "Write a haiku about autumn." looked up Autumn. The retrained model looks up
+albedo and writes the haiku (badly). "Tell me about Paris." still quotes a cycling race: there is no Paris article.
 
 ## Web UI
 
