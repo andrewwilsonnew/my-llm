@@ -5,7 +5,8 @@ import torch
 from common import data_path, load_checkpoint, pick_device
 from chat import CALL, ROLES, chat_prompt, role_ids
 from tokenizer import encode_prompt
-from tools import run_tool
+from tools import TOOLS, run_tool
+from mcp.client import connect
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -195,6 +196,9 @@ def main(argv=None):
     p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/, except resumable .last.pt files)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--mcp", action="append", default=[], metavar="COMMAND",
+                   help='an MCP server to start for its tools, e.g. "python src/mcp/wikipedia_server.py"; repeatable')
+    p.add_argument("--mcp-tools", metavar="NAMES", help="offer only these of the MCP servers' tools (comma-separated)")
     args = p.parse_args(argv)
     global local_only
     local_only = args.host in LOCAL_HOSTS  # --host 0.0.0.0 serves the network, under whatever name it is reached by
@@ -204,6 +208,13 @@ def main(argv=None):
     CKPTS.update({os.path.basename(c): c for c in (args.ckpts or found)})
     if not CKPTS:
         raise SystemExit("no checkpoints found; train one with train.py or pass paths")
+    # A general server can offer dozens of tools, and a model knows only those it was fine-tuned on.
+    mcp_tools = {name: tool for command in args.mcp for name, tool in connect(command).items()}
+    allow = args.mcp_tools.split(",") if args.mcp_tools else list(mcp_tools)
+    if missing := set(allow) - set(mcp_tools):
+        raise SystemExit(f"no MCP tool {', '.join(sorted(missing))}; the servers have {', '.join(mcp_tools) or 'none'}")
+    TOOLS.update({name: mcp_tools[name] for name in allow})
+    print(f"tools: {', '.join(TOOLS)}", flush=True)
     print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 

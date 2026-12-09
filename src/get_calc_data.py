@@ -115,13 +115,13 @@ def chats(path, n, max_chars):
                     break
     return out
 
-def write(out, generated, chat_file, n_chats, max_chars, seed):
+def write(out, generated, chat_file, n_chats, max_chars, seed, what=None):
     rows = generated + chats(chat_file, n_chats, max_chars)
     random.Random(seed).shuffle(rows)
     with open(out + ".part", "w", encoding="utf-8") as f:
         f.writelines(json.dumps({"messages": m}, ensure_ascii=False) + "\n" for m in rows)
     os.rename(out + ".part", out)
-    print(f"{out}: {len(generated):,} calculator conversations and {len(rows) - len(generated):,} from {chat_file}")
+    print(f"{out}: {what or f'{len(generated):,} calculator conversations'} and {len(rows) - len(generated):,} from {chat_file}")
 
 def main(argv=None):
     p = argparse.ArgumentParser()

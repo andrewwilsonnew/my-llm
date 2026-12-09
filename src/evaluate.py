@@ -2,9 +2,11 @@
 #   positions: loss by position on held-out Wikipedia articles, for models with different context windows.
 #   chat: how likely chat models find a known correct answer, after a fact given N turns back or a question asked late.
 #   calc: how often chat models get arithmetic right, with the calculator for a model that calls it (tools/).
+#   wiki: how often chat models look up held-out Wikipedia articles and answer from the result (tools/wikipedia.py).
 # Usage: python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch
 #        python src/evaluate.py chat data/chat.safetensors data/chat_long.safetensors
 #        python src/evaluate.py calc data/chat_long.safetensors data/chat_calc.safetensors
+#        python src/evaluate.py wiki data/chat_calc.safetensors data/chat_wiki.safetensors
 import argparse, os, random, re
 import pyarrow.parquet as pq
 import torch
@@ -12,7 +14,10 @@ import torch.nn.functional as F
 from chat import chat_prompt, encode_message
 from common import data_path, load_checkpoint, pick_device
 from get_calc_data import KINDS, follow_up
+from get_wiki_data import QUESTIONS, opening, titles
 from serve import chat_reply
+import tools
+from tools.wikipedia import connect, lookup
 from wikiclean import format_article
 
 # The articles of a get_wikipedia.py shard that train.py held out for validation: with documents, every Nth (N =
@@ -117,9 +122,30 @@ def calc_scores(model, tok, questions, reply_tokens=100):
         row[0], row[1], row[2] = row[0] + right, row[1] + called, row[2] + 1
     return scores
 
+# Questions about articles get_wiki_data.py keeps for validation, n of them, as (question, title, the reply's expected
+# opening: the article's first sentence or two).
+def wiki_questions(db, n, seed=1234):
+    r = random.Random(seed)
+    return [(r.choice(QUESTIONS).format(t), t, opening(lookup(db, t)[len(t) + 2:])) for t in r.sample(titles(db, True), n)]
+
+CALL_TITLE = re.compile(r" \[wikipedia\((.*?)\) = ")
+
+# Greedy replies to each question, with the wikipedia tool looking up the index in-process (what wikipedia_server.py
+# serves). Counts the replies that looked something up, looked up the article asked about, and quote its opening.
+def wiki_scores(model, tok, questions, db, reply_tokens=200):
+    room, counts = model.cfg.seq_len - reply_tokens, [0, 0, 0]
+    tools.TOOLS["wikipedia"] = lambda query: lookup(db, query)
+    for question, title, expected in questions:
+        reply = "".join(chat_reply(model, tok, [{"role": "user", "content": question}], room, reply_tokens, 1.0, 1, 1.0))
+        called = [c.strip().lower() for c in CALL_TITLE.findall(reply)]
+        counts[0] += bool(called)
+        counts[1] += title.lower() in called
+        counts[2] += expected in CALL_SHOWN.sub(" ", reply)
+    return counts
+
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("eval", choices=["positions", "chat", "calc"])
+    p.add_argument("eval", choices=["positions", "chat", "calc", "wiki"])
     p.add_argument("models", nargs="+", help="checkpoints to compare (.safetensors or .pt)")
     p.add_argument("--shard", default=data_path("wikipedia-00000.parquet"), help="positions: a Wikipedia shard")
     p.add_argument("--length", type=int, default=2048, help="positions: tokens of each article to score")
@@ -128,11 +154,13 @@ def main(argv=None):
     p.add_argument("--stretch", action="store_true",
                    help="positions: also score each shorter-context model stretched to --length (GPT.extend_context)")
     p.add_argument("--per-kind", type=int, default=20, help="calc: questions of each kind")
+    p.add_argument("--index", default=data_path("wikipedia.db"), help="wiki: the index from get_wiki_index.py")
+    p.add_argument("--questions", type=int, default=200, help="wiki: how many to ask")
     args = p.parse_args(argv)
     device = pick_device()
     loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
     tok = loaded[0][2]
-    if args.eval != "calc" and any(t.state() != tok.state() for _, _, t, _ in loaded):
+    if args.eval not in ("calc", "wiki") and any(t.state() != tok.state() for _, _, t, _ in loaded):
         raise SystemExit("the models must share a tokenizer, so their losses are over the same tokens")
     if args.eval == "positions":
         seqs = held_out_articles(args.shard, tok, args.length, args.val_frac, args.articles)
@@ -163,6 +191,15 @@ def main(argv=None):
             print(f"{kind:14}" + "".join(f"{f'{s[kind][0]} ({s[kind][1]})':>26}" for s in table))
         print(f"{'all':14}" + "".join(f"{f'{sum(r[0] for r in s.values())} ({sum(r[1] for r in s.values())}) of {len(questions)}':>26}"
                                       for s in table))
+    elif args.eval == "wiki":
+        db = connect(args.index)
+        questions = wiki_questions(db, args.questions)
+        print(f"of {len(questions)} questions about held-out articles, greedy replies that:")
+        print(f"{'':26}{'looked up':>11}{'the article':>13}{'quoted it':>11}")
+        for name, model, mtok, _ in loaded:
+            print(f"{name:26}" + "".join(f"{c:>{w}}" for c, w in zip(wiki_scores(model.to(device).eval(), mtok, questions, db),
+                                                                     (11, 13, 11), strict=True)))
+            model.cpu()
     else:
         print("loss on the correct answer's tokens (lower: the model finds it likelier); * = the fact was trimmed away")
         print(f"{'':24}{'context':>9}" + "".join(f"{n:>26}" for n, *_ in loaded))
