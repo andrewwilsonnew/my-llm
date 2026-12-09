@@ -165,3 +165,11 @@ def test_serve_rag_option(chroma, no_server, monkeypatch, capsys):
     assert "retrieval: 2 passages in handbook at http://localhost:8765" in capsys.readouterr().out
     assert serve.retrieve("holiday requests") == "hr.md: Holiday requests (see p. 2) go through the HR portal."
     assert serve.retrieve("director") == ""  # nothing near enough
+
+def test_retrieval_is_off_without_rag(chat_tok, no_server, monkeypatch):
+    monkeypatch.setattr(serve, "retrieve", None)
+    monkeypatch.setattr(serve, "start_rag", lambda args: pytest.fail("retrieval started without --rag"))
+    serve.main(["c.pt"])
+    assert serve.retrieve is None
+    model = Calls([chat_tok.encode("Hi!") + [chat_tok.eot]])
+    assert "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "hello"}], 200, 50, 0.8, 50, 1.0)) == "Hi!"
