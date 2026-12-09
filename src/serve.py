@@ -110,7 +110,9 @@ def chat_reply(model, tok, messages, room, n, *sampling):
         if call is None or calls == MAX_CALLS or n <= 0:
             return
         result = run_tool(call)
-        yield f" [{call} = {result}] "
+        # Shown with square brackets made round: the page reads a result as ending at the first "]" (a printed list
+        # would end it early). The model is given the result exactly.
+        yield f" [{call} = {result.replace('[', '(').replace(']', ')')}] "
         convo += [{"role": "assistant", "content": text, "tool_call": call}, {"role": "tool", "content": result}]
 
 class Handler(BaseHTTPRequestHandler):
@@ -247,6 +249,8 @@ def main(argv=None):
                    help='an MCP server whose tools to offer: a command to start, e.g. "python src/mcp_tools/wikipedia_server.py", '
                         'or a URL; repeatable')
     p.add_argument("--mcp-tools", metavar="NAMES", help="offer only these of the MCP servers' tools (comma-separated)")
+    p.add_argument("--allow-python", action="store_true",
+                   help="offer the python tool: model-written code, run in a locked-down Docker container (tools/python.py)")
     p.add_argument("--rag", metavar="COLLECTION", help="answer from the passages of this Chroma collection (get_rag_index.py)")
     p.add_argument("--chroma", default="http://localhost:8765", help="--rag: the Chroma server's URL")
     p.add_argument("--rag-k", type=int, default=3, help="--rag: passages per question, at most")
@@ -271,6 +275,12 @@ def main(argv=None):
     if missing := set(allow) - set(mcp_tools):
         raise SystemExit(f"no MCP tool {', '.join(sorted(missing))}; the servers have {', '.join(mcp_tools) or 'none'}")
     TOOLS.update({name: mcp_tools[name] for name in allow})
+    if args.allow_python:
+        from tools.python import available, run_python
+        ok, why = available()
+        if not ok:
+            raise SystemExit(f"--allow-python needs Docker: {why}")
+        TOOLS["python"] = run_python
     if args.rag:
         start_rag(args)
     print(f"tools: {', '.join(TOOLS)}", flush=True)

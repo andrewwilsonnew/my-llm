@@ -26,7 +26,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
-| `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup), and the conversations that teach it to |
+| `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup, a Python sandbox), and the conversations that teach it to |
 | `src/rag/`, `src/get_rag_index.py`, `src/get_rag_data.py` | Retrieval (RAG): embeddings, the reranker, the Chroma store, indexing your documents, and the SQuAD conversations that teach reading |
 | `src/mcp_tools/`, `src/get_wiki_index.py` | Model Context Protocol (official SDK): the bridge that gives a chat model a server's tools, the Wikipedia server, and the index it looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
@@ -364,6 +364,24 @@ So the fine-tune is a trade: shorter replies that more often pick out the answer
 say" four times in ten where `chat_wiki` almost never says it, but also that reply on 18% of questions it could have
 answered, and slightly less quoting and arithmetic. `chat_wiki` stays the default; `chat_rag` suits `--rag` over
 documents, where not making an answer up matters more.
+
+## Python sandbox
+
+`serve.py --allow-python` offers a `python` tool: the model writes `python(code)` and gets back what the code
+printed, or its error, so it can check its work. The code comes from a model, so it runs in a throwaway Docker
+container (`tools/python.py`), never on this machine directly:
+
+- no network (`--network none`); a read-only filesystem but for a 16MB `/tmp` it can't run programs from; the
+  `nobody` user, with every capability dropped and no way to gain one;
+- 256MB of memory and no swap, one CPU, 64 processes, and 10 seconds: a loop is killed inside the container, and the
+  container from outside if it hangs before that. Output is cut to 1,000 characters.
+- the official `python:3.13-alpine` image (74MB), pulled on first use; each run starts in about 0.2 seconds.
+
+It is off by default, and needs Docker running. Tried against it: an endless loop (stopped at the limit), a 600MB
+allocation and a fork bomb (both stopped), writing to `/etc` (refused), and opening a connection (no route). A call
+is one line, so the model writes newlines in its code as `\n`; they are undone only if the code doesn't parse as
+written. No model here has been trained to call it yet: like the Wikipedia tool, it needs fine-tuning data (code,
+run, result, answer) before a model uses it.
 
 ## Web UI
 

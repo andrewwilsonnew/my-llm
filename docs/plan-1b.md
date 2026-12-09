@@ -163,8 +163,9 @@ than training the student, and architecture changes, whose gains are small besid
 
 ## Tools: a calculator, Wikipedia, Python and MCP
 
-Pieces 1 to 4 below (the tool-call format, the calculator, the Wikipedia lookup and an MCP client) now exist: see the
-README's Calculator and Wikipedia and MCP sections. MCP uses the official SDK (`mcp` 2.x).
+Pieces 1 to 5 below (the tool-call format, the calculator, the Wikipedia lookup, an MCP client and the Python
+runner, in Docker) now exist: see the
+README's Calculator, Wikipedia and MCP, and Python sandbox sections. MCP uses the official SDK (`mcp` 2.x).
 Tools are the change with the largest effect on how useful the model is, because they work round what a 1B model
 is worst at (recalling facts, doing sums) instead of pushing against it. A model this size can't hold much of the world in its weights, but answering
 from a passage in front of it is far easier, and `evaluate.py chat` already shows the 2,048-token model using

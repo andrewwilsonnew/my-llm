@@ -1,0 +1,60 @@
+import subprocess, uuid
+
+# Runs Python the model wrote, in a throwaway Docker container, and returns what it printed or the error, for the
+# model to read. The code comes from a model, so it is treated as hostile: no network, a read-only filesystem but
+# for a small /tmp, an unprivileged user with no capabilities and no way to gain any, and caps on memory, CPU,
+# processes and time. Off unless serve.py is started with --allow-python (and Docker is running).
+IMAGE = "python:3.13-alpine"
+TIMEOUT = 10  # seconds of running, inside the container
+MAX_OUTPUT = 1000  # characters (~250 tokens): the result shares the context with the conversation
+
+def command(name, image=IMAGE, timeout=TIMEOUT):
+    return ["docker", "run", "--rm", "-i", "--name", name,
+            "--init",  # a real process 1: busybox's timeout kills its own pid, and process 1 would ignore the kill
+            "--network", "none",  # no internet, no local services
+            "--read-only", "--tmpfs", "/tmp:rw,size=16m,noexec",  # nothing outside /tmp is writable, nothing there runs
+            "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",  # nobody, no privileges
+            "--memory", "256m", "--memory-swap", "256m", "--cpus", "1", "--pids-limit", "64",
+            "--workdir", "/tmp", image,
+            "timeout", "-s", "KILL", str(timeout), "python", "-I", "-"]  # killed inside, whatever the host does
+
+# The call is one line, so code with newlines comes with them escaped ("for i in range(3):\n    print(i)"). The
+# escapes are undone only when the code doesn't parse as written, so "\n" inside a string literal stays as it was.
+# compile() only parses: nothing runs on this side.
+def source(code):
+    code = code.strip()
+    try:
+        compile(code, "<model>", "exec")
+        return code
+    except SyntaxError:
+        unescaped = code.replace("\\n", "\n").replace("\\t", "\t")
+        return unescaped if unescaped != code else code
+
+def run_python(code, image=IMAGE, timeout=TIMEOUT):
+    name = f"my-llm-python-{uuid.uuid4().hex[:12]}"
+    try:
+        r = subprocess.run(command(name, image, timeout), input=source(code), capture_output=True, text=True,
+                           timeout=timeout + 20)  # time to start the container, beyond the run's own limit
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        return f"error: no result in {timeout} seconds"
+    except FileNotFoundError:
+        return "error: Docker isn't installed, so Python can't run"
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode == 137:  # SIGKILL: the timeout above, or memory
+        out = f"{out}\nerror: stopped after {timeout} seconds or for using too much memory".strip()
+    elif r.returncode == 125:  # Docker's own failure: not running, image missing
+        out = f"error: the sandbox didn't start: {r.stderr.strip()}"
+    out = out or "(no output)"
+    return out if len(out) <= MAX_OUTPUT else out[:MAX_OUTPUT // 2] + "\n...\n" + out[-MAX_OUTPUT // 2:]
+
+def available(image=IMAGE):  # Docker running and the image present (pulled if missing): (ok, why not)
+    try:
+        if subprocess.run(["docker", "info"], capture_output=True).returncode:
+            return False, "Docker isn't running"
+    except FileNotFoundError:
+        return False, "Docker isn't installed"
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+        if subprocess.run(["docker", "pull", "-q", image], capture_output=True).returncode:
+            return False, f"can't pull {image}"
+    return True, ""
