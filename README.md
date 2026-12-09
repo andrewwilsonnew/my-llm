@@ -303,7 +303,8 @@ albedo and writes the haiku (badly). "Tell me about Paris." still quotes a cycli
 ## Retrieval (RAG)
 
 `serve.py --rag COLLECTION` answers from your own documents: before the model replies, it searches a Chroma
-collection with the question and puts the nearest passages in front of the model.
+collection with the question and puts the nearest passages in front of the model. It is off unless `--rag` is given: without
+it `serve.py` doesn't contact Chroma or load the embedder.
 
 ```sh
 docker run -d --name my-llm-chroma --restart unless-stopped -p 127.0.0.1:8765:8000 \
