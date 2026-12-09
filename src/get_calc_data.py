@@ -2,7 +2,9 @@
 # the calculator (tools/calculator.py) for arithmetic, mixed with a quarter as many short ordinary smoltalk conversations
 # (from get_chat_data.py) so it keeps chatting as before. Short ones because they are most of the tokens even so: a
 # calculator conversation is ~65 tokens, a smoltalk one ~830 on average, and the long ones also set the memory needed. The calculator conversations are generated from templates: questions with random
-# numbers, the call that answers them, the calculator's result, and a reply that uses it. Smoltalk conversations that
+# numbers, the call that answers them, the calculator's result, and a reply that uses it. Replies quote the result as
+# the calculator gave it, never reworked (rounded, or with thousands commas): a 100M model copies digits reliably but
+# gets reworking them wrong. Sums of money round in the call instead, as round(x, 2). Smoltalk conversations that
 # ask for arithmetic are left out: their replies do it unaided, which is what the calculator replaces.
 # Usage: python src/get_calc_data.py [--train 8000] [--val 400] [--chat-share 0.25] [--chat-chars 2000]   (after get_chat_data.py)
 import argparse, json, os, random, re
@@ -16,9 +18,6 @@ ARITHMETIC = re.compile(r"\d\s*[-+*/×÷^]\s*\d|\d\s*%|square root|squared|perce
 
 def num(r, small=False):
     return r.randint(2, 99) if small or r.random() < 0.3 else r.randint(100, 99999)
-
-def money(x):
-    return f"{float(x):,.2f}"
 
 def call_and_reply(r, question, expression, reply):
     result = calculator(expression)
@@ -59,17 +58,17 @@ def power(r):
 def shopping(r):
     n, price, item = r.randint(2, 48), r.randint(50, 9999) / 100, r.choice(["pens", "books", "tickets", "mugs", "shirts"])
     return call_and_reply(r, f"{item.capitalize()} cost £{price:.2f} each. How much do {n} {item} cost?",
-                          f"{n} * {price}", lambda x: f"{n} {item} at £{price:.2f} each cost £{money(x)}.")
+                          f"round({n} * {price}, 2)", lambda x: f"{n} {item} at £{price:.2f} each cost £{x}.")
 
 def split_bill(r):
     total, people = r.randint(2000, 99999) / 100, r.randint(2, 12)
     return call_and_reply(r, f"A meal costs £{total:.2f} and {people} of us are splitting it equally. What does each "
-                             f"person pay?", f"{total} / {people}", lambda x: f"Each person pays about £{money(x)}.")
+                             f"person pay?", f"round({total} / {people}, 2)", lambda x: f"Each person pays £{x}.")
 
 def change(r):
     cost, paid = r.randint(100, 4999) / 100, r.choice([20, 50, 100])
     return call_and_reply(r, f"I paid £{paid} for something that cost £{cost:.2f}. How much change should I get?",
-                          f"{paid} - {cost}", lambda x: f"Your change is £{money(x)}.")
+                          f"round({paid} - {cost}, 2)", lambda x: f"Your change is £{x}.")
 
 def distance(r):
     speed, hours = r.randint(3, 120), r.choice([0.5, 1.5, 2, 2.5, 3, 4, 6, r.randint(1, 12)])
