@@ -49,8 +49,9 @@ The full-Wikipedia base model and its chat fine-tune (see Results) are on GitHub
 (`wiki_long`, `chat_long`), and [models-v1](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1) with the
 original 1,024 (`wiki_full`, `chat`) and the small Shakespeare models. [models-v3](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v3)
 has `chat_wiki`, `chat_long` fine-tuned to call the calculator and look things up in Wikipedia (see Wikipedia and MCP),
-and [models-v4](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v4) `chat_python`, which also runs Python in a
-sandbox (see Python sandbox).
+[models-v4](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v4) `chat_python`, which also runs Python in a
+sandbox (see Python sandbox), and [models-v5](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v5) `chat_rag`,
+which answers from retrieved passages (see Retrieval).
 
 ```sh
 python src/get_models.py      # -> data/wiki_long.safetensors, data/chat_long.safetensors (models-v2)
@@ -60,6 +61,8 @@ python src/get_models.py chat_wiki && python src/get_wiki_index.py   # the tool-
 python src/serve.py data/chat_wiki.safetensors --mcp "python src/mcp_tools/wikipedia_server.py"
 python src/get_models.py chat_python   # and Python, in Docker:
 python src/serve.py data/chat_python.safetensors --mcp "python src/mcp_tools/wikipedia_server.py" --allow-python
+python src/get_models.py chat_rag      # and your own documents, from a Chroma collection (see Retrieval):
+python src/serve.py data/chat_rag.safetensors --rag notes
 ```
 
 They are `.safetensors` files: the weights as plain tensors, with the config, tokenizer and training stats as JSON in
