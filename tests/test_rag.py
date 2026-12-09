@@ -161,8 +161,8 @@ def test_serve_rag_option(chroma, no_server, monkeypatch, capsys):
         serve.main(["c.pt", "--rag", "handbook"])
     Store("handbook", bag_of_words).add("hr.md", ["Holiday requests [see p. 2] go through the HR portal.",
                                                   "The wifi password changes every Monday."])
-    serve.main(["c.pt", "--rag", "handbook", "--rag-k", "1", "--rag-distance", "0.9"])
-    assert "retrieval: 2 passages in handbook at http://localhost:8765" in capsys.readouterr().out
+    serve.main(["c.pt", "--rag", "handbook", "--rag-k", "1", "--rag-distance", "0.9", "--rerank", "none"])
+    assert "retrieval: 2 passages in handbook at http://localhost:8765\n" in capsys.readouterr().out
     assert serve.retrieve("holiday requests") == "hr.md: Holiday requests (see p. 2) go through the HR portal."
     assert serve.retrieve("director") == ""  # nothing near enough
 
@@ -173,3 +173,50 @@ def test_retrieval_is_off_without_rag(chat_tok, no_server, monkeypatch):
     assert serve.retrieve is None
     model = Calls([chat_tok.encode("Hi!") + [chat_tok.eot]])
     assert "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "hello"}], 200, 50, 0.8, 50, 1.0)) == "Hi!"
+
+def test_serve_reranks_by_default(chroma, no_server, monkeypatch, capsys):
+    import rag.embed, rag.rerank
+    monkeypatch.setattr(rag.embed, "Embedder", lambda model, device: bag_of_words)
+    monkeypatch.setattr(rag.rerank, "Reranker", lambda model, device: lambda q, texts: [("wifi" in t) - 0.5 for t in texts])
+    monkeypatch.setattr(serve, "retrieve", None)
+    Store("handbook", bag_of_words).add("hr.md", ["Holiday requests go through the HR portal.",
+                                                  "The wifi password changes every Monday."])
+    serve.main(["c.pt", "--rag", "handbook"])
+    assert "reranked by cross-encoder/ms-marco-MiniLM-L6-v2" in capsys.readouterr().out
+    assert serve.retrieve("holiday requests") == "hr.md: The wifi password changes every Monday."  # the reranker's pick
+
+def test_store_search_with_a_reranker(chroma):
+    s = Store("docs", bag_of_words)
+    s.add("hr.md", ["Holiday requests go through the HR portal.", "Book time off two weeks ahead."])
+    s.add("it.md", ["The wifi password changes every Monday."])
+    asked = []
+    def rerank(question, texts):
+        asked.append(len(texts))
+        return [3.0 if "Book" in t else 1.0 if "Holiday" in t else -2.0 for t in texts]
+    found = s.search("holiday requests", k=2, rerank=rerank)
+    assert asked == [3]  # every candidate, not just k
+    assert [(src, score) for src, _, score in found] == [("hr.md", 3.0), ("hr.md", 1.0)]  # by its score
+    assert [t for _, t, _ in s.search("holiday", k=3, rerank=rerank, min_score=2.0)] == ["Book time off two weeks ahead."]
+    assert s.search("holiday", rerank=rerank, max_distance=-1) == []  # no candidates: the reranker isn't asked
+    assert asked == [3, 3]
+
+def test_reranker(tmp_path):
+    from transformers import BertConfig, BertForSequenceClassification, BertTokenizerFast
+    from rag.rerank import Reranker
+    vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "holiday", "requests", "wifi", "password"]
+    (tmp_path / "vocab.txt").write_text("\n".join(vocab))
+    BertTokenizerFast(str(tmp_path / "vocab.txt")).save_pretrained(tmp_path)
+    torch.manual_seed(0)
+    BertForSequenceClassification(BertConfig(vocab_size=len(vocab), hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
+                                             intermediate_size=32, num_labels=1)).save_pretrained(tmp_path)
+    scores = Reranker(str(tmp_path))("holiday", ["holiday requests", "wifi password", "wifi"], batch=2)
+    assert len(scores) == 3 and all(isinstance(x, float) for x in scores) and len(set(scores)) == 3
+
+def test_penalising_only_the_reply_leaves_the_prompt_free_to_copy(tiny_model):
+    model = tiny_model(vocab=50)
+    prompt = torch.tensor([[1, 2, 3]])
+    first = model.generate(prompt, 1, temperature=1e-4, top_k=1)[0, -1].item()  # greedy, no penalty
+    with_it = torch.cat([prompt, torch.tensor([[first]])], 1)
+    greedy = lambda **kw: [t.item() for t in model.stream(with_it, 3, temperature=1e-4, top_k=1, repetition_penalty=50.0, **kw)]
+    assert greedy(penalise_prompt=False)[0] == model.generate(with_it, 1, temperature=1e-4, top_k=1)[0, -1].item()
+    assert greedy()[0] != greedy(penalise_prompt=False)[0]  # the prompt's tokens are penalised by default
