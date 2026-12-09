@@ -37,8 +37,10 @@ def test_generates_lookups_whose_results_match_the_tool(run_script, tmp_path, ch
     assert len(rows) == 175 and len(lookups) == 100
     for m in lookups:
         call, result, reply = m[-3:]
-        title = call["tool_call"][len("wikipedia("):-1]
-        assert result == {"role": "tool", "content": lookup(db, title)} and result["content"].startswith(title + ": ")
+        assert call["tool_call"].startswith("wikipedia( ")  # a space, so the title copies token for token
+        title = call["tool_call"][len("wikipedia( "):-1]
+        assert result == {"role": "tool", "content": lookup(db, call["tool_call"][len("wikipedia("):-1])}
+        assert result["content"].startswith(title + ": ")
         assert reply["content"].endswith(f"{title} is a subject. It has a second sentence.")  # copied from the result
         encode_chat(chat_tok, m)
 
