@@ -2,8 +2,7 @@ import json, sys
 import pytest
 from conftest import save_ckpt
 from chat import encode_chat
-from get_wiki_data import opening, titles
-from test_calc_data import chat_file
+from get_wiki_data import asks_a_fact, opening, titles
 from test_wikipedia import PROSE
 from tools.wikipedia import build, connect, lookup
 
@@ -12,6 +11,21 @@ from tools.wikipedia import build, connect, lookup
 def articles(n):
     return [(f"Topic {i}", f"Topic {i} is a subject. It has a second sentence. {PROSE} {PROSE}") for i in range(n)] + [
         ("List of topics", PROSE), ("Mercury (planet)", PROSE), ("Short lead", "Short lead is a thing.")]
+
+# Ordinary chats, the factual ones (which the lookups are for) first, so the mix must pass over them.
+def chat_file(path, n):
+    rows = ([[{"role": "user", "content": f"Who was person {i}?"}, {"role": "assistant", "content": "Someone."}]
+             for i in range(20)]
+            + [[{"role": "user", "content": f"Write a poem about cats {i}"}, {"role": "assistant", "content": "Cats purr."}]
+               for i in range(n)])
+    path.write_text("".join(json.dumps({"messages": m}) + "\n" for m in rows))
+
+def test_asks_a_fact():
+    ask = lambda text: asks_a_fact([{"role": "system", "content": "Be kind."}, {"role": "user", "content": text}])
+    assert all(map(ask, ["What is a cat?", "who wrote Hamlet", "Tell me about Rome.", "How many legs has a spider?",
+                         "Describe Paris.", "Is the sun a star?"]))
+    assert not any(map(ask, ["Write a haiku about autumn.", "Rewrite this sentence.", "Hi", "Whatever you like.",
+                             "How do I bake bread?", "Help me plan a trip."]))
 
 def test_opening_takes_a_sentence_or_two():
     assert opening("Short one. Then another. And a third.") == "Short one. Then another."
@@ -30,11 +44,12 @@ def test_generates_lookups_whose_results_match_the_tool(run_script, tmp_path, ch
     for name in ("train", "val"):
         chat_file(tmp_path / "data" / f"chat_{name}.jsonl", 500)
     out = run_script("get_wiki_data.py", "--train", 100, "--val", 10)
-    assert "wiki_train.jsonl: 100 lookup and 50 calculator conversations and 25 from" in out
+    assert "wiki_train.jsonl: 100 lookup and 50 calculator conversations and 75 from" in out
     db = connect(tmp_path / "data" / "wikipedia.db")
     rows = [json.loads(line)["messages"] for line in open(tmp_path / "data" / "wiki_train.jsonl")]
     lookups = [m for m in rows if any(x.get("tool_call", "").startswith("wikipedia(") for x in m)]
-    assert len(rows) == 175 and len(lookups) == 100
+    assert len(rows) == 225 and len(lookups) == 100
+    assert not any(m[0]["content"].startswith("Who was person") for m in rows)  # factual chats: the lookup's job
     for m in lookups:
         call, result, reply = m[-3:]
         assert call["tool_call"].startswith("wikipedia( ")  # a space, so the title copies token for token
@@ -73,5 +88,13 @@ def test_wiki_eval_runs_from_the_command_line(run_script, tmp_path, tiny_model, 
     monkeypatch.setattr("tools.TOOLS", {})
     build(articles(400), tmp_path / "data" / "wikipedia.db")
     save_ckpt(tiny_model(vocab=chat_tok.vocab_size, seq_len=256), tmp_path / "c.pt", chat_tok, chat=True)
-    out = run_script("evaluate.py", "wiki", "c.pt", "--questions", 2)
-    assert "of 2 questions about held-out articles" in out and "c.pt" in out
+    chat_file(tmp_path / "data" / "chat_val.jsonl", 5)
+    out = run_script("evaluate.py", "wiki", "c.pt", "--questions", 2, "--requests", 3)
+    assert "of 2 questions about held-out articles" in out and "of 3 ordinary requests" in out and "c.pt" in out
+
+def test_tool_calls_counts_replies_that_call_one(monkeypatch):
+    import evaluate
+    replies = iter([" [calculator(1 + 1) = 2] 2.", "A poem.", " [wikipedia( Autumn) = Autumn: ...] Autumn."])
+    monkeypatch.setattr(evaluate, "chat_reply", lambda *a: iter([next(replies)]))
+    model = type("M", (), {"cfg": type("C", (), {"seq_len": 512})})()
+    assert evaluate.tool_calls(model, None, ["a", "b", "c"]) == 2

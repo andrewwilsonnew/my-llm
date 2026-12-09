@@ -1,6 +1,9 @@
 # Builds data/wiki_train.jsonl and data/wiki_val.jsonl for finetune.py: conversations that teach a chat model to look
 # things up with the wikipedia tool (served by mcp_tools/wikipedia_server.py), mixed with calculator conversations so a
-# model fine-tuned from chat_calc keeps using that, and short ordinary smoltalk ones so it keeps chatting.
+# model fine-tuned from chat_calc keeps using that, and short ordinary smoltalk ones so it keeps chatting. Three of
+# those per four lookups, none opening with a factual question: they are the requests a tool doesn't help with
+# (writing, rewriting, advice, code), so the model learns to answer them directly. The first chat_wiki saw one per
+# four, and looked up "Autumn" when asked for a haiku about it.
 # A lookup conversation asks about an article from the index (data/wikipedia.db, from get_wiki_index.py), calls
 # wikipedia(title), gets what the tool really returns for it, and replies with the article's first sentence or two,
 # copied from the result: copying from its context is what a small model does reliably, and the point of the tool is
@@ -16,6 +19,10 @@ QUESTIONS = ["Tell me about {}.", "What is {}?", "Who or what is {}?", "What do 
              "I'd like to know about {}.", "{}?"]
 LEAD_INS = ["", "", "", "Let me look that up.", "I'll check Wikipedia.", "Let me find that."]
 OPENINGS = ["", "", "", "According to Wikipedia: ", "From Wikipedia: ", "Here's what I found. "]
+# A conversation whose first message asks for a fact ("What is...", "Who was...", "Tell me about..."): the lookup's job.
+FACTUAL = re.compile(r"\s*(what|who|whom|whose|which|when|where|why|how (many|much|old|long|big|far|tall)|tell me|"
+                     r"describe|explain what|define|give me (some )?(info|facts|a summary)|is|are|was|were|did|does)\b", re.I)
+asks_a_fact = lambda messages: bool(FACTUAL.match(next(m["content"] for m in messages if m["role"] == "user")))
 SENTENCE = re.compile(r"(?<=[a-z0-9)]{2}[.!?])\s+(?=[A-Z])")  # a sentence end, not "St. Louis" or "U.S. Navy"
 
 def opening(text, chars=120):  # sentences from the start of text, at least chars of them where there are, at most two
@@ -45,7 +52,7 @@ def main(argv=None):
     p.add_argument("--train", type=int, default=8000, help="lookup conversations to generate for training")
     p.add_argument("--val", type=int, default=400, help="and for validation")
     p.add_argument("--calc-share", type=float, default=0.5, help="calculator conversations per lookup one")
-    p.add_argument("--chat-share", type=float, default=0.25, help="smoltalk conversations per lookup one")
+    p.add_argument("--chat-share", type=float, default=0.75, help="smoltalk conversations per lookup one")
     p.add_argument("--chat-chars", type=int, default=2000, help="longest smoltalk conversation to take, in characters")
     p.add_argument("--index", default=data_path("wikipedia.db"))
     p.add_argument("--seed", type=int, default=0)
@@ -63,7 +70,7 @@ def main(argv=None):
                    + lookup_conversation(r, db, t) for t in r.sample(pool, min(n, len(pool)))]
         calcs = [calc_conversation(r) for _ in range(round(n * args.calc_share))]
         write(data_path(f"wiki_{name}.jsonl"), lookups + calcs, chat_file, round(n * args.chat_share), args.chat_chars,
-              seed, f"{len(lookups):,} lookup and {len(calcs):,} calculator conversations")
+              seed, f"{len(lookups):,} lookup and {len(calcs):,} calculator conversations", asks_a_fact)
 
 if __name__ == "__main__":
     main()
