@@ -26,13 +26,14 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
-| `src/tools/`, `src/get_calc_data.py` | Tools a chat model can call (so far a calculator), and the conversations that teach it to |
+| `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup), and the conversations that teach it to |
+| `src/mcp/`, `src/get_wiki_index.py` | Model Context Protocol client and servers (stdio), and the Wikipedia index the `wikipedia` server looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 | `src/get_models.py` | Downloads trained models from the GitHub releases, checking each file's SHA-256 |
 | `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
-| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, chat-answer scoring and arithmetic with the calculator: the tables below |
+| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, chat-answer scoring, arithmetic with the calculator and Wikipedia lookups: the tables below |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
@@ -229,6 +230,44 @@ tokens), loss on the correct answer:
 The two fine-tunes differ only in three templates' money replies, yet moved recall from better than `chat_long`'s to
 worse: these are losses on one wording of each answer, too noisy to measure the drift. Both runs are worse on the
 river asked at once.
+
+## Wikipedia and MCP
+
+A 100M model recalls few facts, but it can copy from a passage in front of it. The `wikipedia` tool looks a question
+up in a local index of Wikipedia, served over the Model Context Protocol (MCP), so `serve.py` can offer any MCP
+server's tools the same way.
+
+```sh
+python src/get_wiki_index.py            # -> data/wikipedia.db: one shard, 143,932 articles, 807MB, 26s on this Mac
+python src/get_wiki_data.py             # -> data/wiki_train.jsonl, data/wiki_val.jsonl (after get_chat_data.py)
+python src/finetune.py data/chat_long.safetensors --data data/wiki_train.jsonl --val data/wiki_val.jsonl \
+    --out data/chat_wiki.safetensors --batch 16 --eval-every 200
+python src/serve.py data/chat_wiki.safetensors --mcp "python src/mcp/wikipedia_server.py"
+python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensors
+```
+
+`pod/wiki.sh` does all of this, and the calculator evaluation, on a Runpod GPU.
+
+- **The lookup** (`tools/wikipedia.py`) is SQLite's FTS5 full-text index (in the standard library) over every prose
+  paragraph of the articles in the first `wikimedia/wikipedia` shard, the one `wikipedia_1pct.txt` was cut from. A
+  query that is an article's title (any case) gets the article's opening paragraphs; anything else gets the paragraph
+  that best matches its words (BM25, title matches weighted 10x). A result is at most 1,000 characters (~250
+  tokens), since it shares the 2,048-token context. One shard is ~2.4% of the articles (Alan Turing and Albedo are in
+  it, Paris isn't); `--shards 41` indexes all of them, after a ~17GB download.
+- **MCP** (`src/mcp/`): a client and a minimal server for MCP's stdio transport (JSON-RPC, one message per line), in
+  the standard library rather than the official `mcp` package and its dependencies. `mcp/wikipedia_server.py` serves
+  the lookup. `serve.py --mcp COMMAND` (repeatable) starts a server and offers its tools to the model, and
+  `--mcp-tools a,b` keeps only some: a model knows only the tools it was fine-tuned on. A call's one argument goes
+  to the tool's first required parameter, or is the arguments if it is a JSON object, and a result is cut to 1,200
+  characters. The client also works with other servers: against the reference `@modelcontextprotocol/server-everything`
+  it lists all 16 tools and calls `echo`.
+- **The data** (`get_wiki_data.py`): 8,000 conversations, each asking about an article in one of 9 phrasings, calling
+  `wikipedia(title)`, getting the tool's real result and replying with the article's first sentence or two, copied
+  from it; mixed with 4,000 calculator conversations (so the fine-tune keeps that) and 2,000 short smoltalk ones.
+  Validation's articles (a twentieth, by a hash of the title) are never trained on, and `evaluate.py wiki` asks
+  about those: did the reply look something up, look up that article, and quote its opening.
+
+Not trained yet: `chat_calc` looks up none of 10 such questions, as expected of a model never shown the tool.
 
 ## Web UI
 
