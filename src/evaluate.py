@@ -148,6 +148,11 @@ def wiki_scores(model, tok, questions, db, reply_tokens=200):
 def ordinary_requests(path, n):
     return [next(m["content"] for m in c if m["role"] == "user") for c in chats(path, n, 1000, asks_a_fact)]
 
+# Short requests that name a topic but want writing, not facts: they look most like the lookup questions.
+CREATIVE = [f.format(t) for f in ("Write a haiku about {}.", "Write a short poem about {}.", "Tell me a joke about {}.",
+                                  "Write a limerick about {}.") for t in ("autumn", "the sea", "cats", "coffee", "rain",
+                                  "Mondays", "the moon", "friendship", "a lost sock", "trains")]
+
 def tool_calls(model, tok, requests, reply_tokens=40):  # a call comes first if at all, so a short reply shows it
     room = model.cfg.seq_len - reply_tokens
     return sum(CALL_SHOWN.search("".join(chat_reply(model, tok, [{"role": "user", "content": q}], room, reply_tokens,
@@ -208,12 +213,14 @@ def main(argv=None):
         questions = wiki_questions(db, args.questions)
         print(f"of {len(questions)} questions about held-out articles, greedy replies that:")
         requests = ordinary_requests(args.chat_val, args.requests)
-        print(f"and of {len(requests)} ordinary requests from {os.path.basename(args.chat_val)}, the replies that called a tool")
-        print(f"{'':26}{'looked up':>11}{'the article':>13}{'quoted it':>11}{'tool, ordinary':>16}")
+        print(f"and the replies that called a tool, of {len(requests)} ordinary requests from {os.path.basename(args.chat_val)}"
+              f" and of {len(CREATIVE)} short creative ones (\"{CREATIVE[0]}\")")
+        print(f"{'':26}{'looked up':>11}{'the article':>13}{'quoted it':>11}{'tool, ordinary':>16}{'tool, creative':>16}")
         for name, model, mtok, _ in loaded:
             model.to(device).eval()
-            scores = (*wiki_scores(model, mtok, questions, db), tool_calls(model, mtok, requests))
-            print(f"{name:26}" + "".join(f"{c:>{w}}" for c, w in zip(scores, (11, 13, 11, 16), strict=True)))
+            scores = (*wiki_scores(model, mtok, questions, db), tool_calls(model, mtok, requests),
+                      tool_calls(model, mtok, CREATIVE))
+            print(f"{name:26}" + "".join(f"{c:>{w}}" for c, w in zip(scores, (11, 13, 11, 16, 16), strict=True)))
             model.cpu()
     else:
         print("loss on the correct answer's tokens (lower: the model finds it likelier); * = the fact was trimmed away")
