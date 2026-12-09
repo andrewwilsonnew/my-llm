@@ -26,7 +26,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
-| `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup, a Python sandbox), and the conversations that teach it to |
+| `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py`, `src/get_python_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup, a Python sandbox), and the conversations that teach it to |
 | `src/rag/`, `src/get_rag_index.py`, `src/get_rag_data.py` | Retrieval (RAG): embeddings, the reranker, the Chroma store, indexing your documents, and the SQuAD conversations that teach reading |
 | `src/mcp_tools/`, `src/get_wiki_index.py` | Model Context Protocol (official SDK): the bridge that gives a chat model a server's tools, the Wikipedia server, and the index it looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
@@ -380,8 +380,26 @@ container (`tools/python.py`), never on this machine directly:
 It is off by default, and needs Docker running. Tried against it: an endless loop (stopped at the limit), a 600MB
 allocation and a fork bomb (both stopped), writing to `/etc` (refused), and opening a connection (no route). A call
 is one line, so the model writes newlines in its code as `\n`; they are undone only if the code doesn't parse as
-written. No model here has been trained to call it yet: like the Wikipedia tool, it needs fine-tuning data (code,
-run, result, answer) before a model uses it.
+written.
+
+**`chat_python`** calls it (`get_python_data.py`, `pod/python.sh`): `chat_long` fine-tuned on `get_wiki_data.py`'s mix
+plus 8,000 questions a few lines of code answer exactly, of 15 kinds (the nth Fibonacci number, primes below n, is n
+prime, factorials, digit sums, reversing or counting letters in a string, sorting, days between dates, the weekday of
+a date, gcd, binary, Collatz steps, sums of squares), each with the code, what it printed and a reply copying it. A
+tenth first forget to `print`, get "(no output)", and call again with it. On an RTX 4090 ($0.89/h) the fine-tune took
+145 seconds (26,190 conversations, 2.07M trained tokens, val 2.361 -> 0.518); the run cost about $0.83, of which ~$0.35
+was the pod idling after it finished while this laptop was closed. On 20 new questions of each kind, greedy
+(`python src/evaluate.py python data/chat_wiki.safetensors data/chat_python.safetensors`):
+
+| | ran code | without an error | right answer |
+|---|---|---|---|
+| `chat_wiki` | 0 | 0 | 43 (guesses, mostly vowel counts and gcds) |
+| `chat_python` | **300** | **299** | **292** of 300 |
+
+It kept the rest: Wikipedia, the right article 189 of 200 (`chat_wiki` 194) and tool calls on 1 of 100 ordinary and
+0 of 40 creative requests (0 and 7); arithmetic 193 of 200 (191). The questions follow the training templates, and
+asked otherwise it picks the nearest one: "How many letters are in 'antidisestablishmentarianism'?" ran the vowel
+count and answered 11. It runs code it has seen the shape of; it hasn't learned to write new programs.
 
 ## Web UI
 
