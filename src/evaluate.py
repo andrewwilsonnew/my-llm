@@ -13,8 +13,8 @@ import torch
 import torch.nn.functional as F
 from chat import chat_prompt, encode_message
 from common import data_path, load_checkpoint, pick_device
-from get_calc_data import KINDS, follow_up
-from get_wiki_data import QUESTIONS, opening, titles
+from get_calc_data import KINDS, chats, follow_up
+from get_wiki_data import QUESTIONS, asks_a_fact, opening, titles
 from serve import chat_reply
 import tools
 from tools.wikipedia import connect, lookup
@@ -143,6 +143,16 @@ def wiki_scores(model, tok, questions, db, reply_tokens=200):
         counts[2] += expected in CALL_SHOWN.sub(" ", reply)
     return counts
 
+# The first user messages of n held-out smoltalk conversations that ask for no fact (get_wiki_data.py trains on such
+# conversations without a tool), and how many of them a model answers by calling one anyway.
+def ordinary_requests(path, n):
+    return [next(m["content"] for m in c if m["role"] == "user") for c in chats(path, n, 1000, asks_a_fact)]
+
+def tool_calls(model, tok, requests, reply_tokens=40):  # a call comes first if at all, so a short reply shows it
+    room = model.cfg.seq_len - reply_tokens
+    return sum(CALL_SHOWN.search("".join(chat_reply(model, tok, [{"role": "user", "content": q}], room, reply_tokens,
+                                                    1.0, 1, 1.0))) is not None for q in requests)
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("eval", choices=["positions", "chat", "calc", "wiki"])
@@ -156,6 +166,8 @@ def main(argv=None):
     p.add_argument("--per-kind", type=int, default=20, help="calc: questions of each kind")
     p.add_argument("--index", default=data_path("wikipedia.db"), help="wiki: the index from get_wiki_index.py")
     p.add_argument("--questions", type=int, default=200, help="wiki: how many to ask")
+    p.add_argument("--requests", type=int, default=100, help="wiki: ordinary requests, from --chat-val, that need no tool")
+    p.add_argument("--chat-val", default=data_path("chat_val.jsonl"), help="wiki: held-out smoltalk (get_chat_data.py)")
     args = p.parse_args(argv)
     device = pick_device()
     loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
@@ -195,10 +207,13 @@ def main(argv=None):
         db = connect(args.index)
         questions = wiki_questions(db, args.questions)
         print(f"of {len(questions)} questions about held-out articles, greedy replies that:")
-        print(f"{'':26}{'looked up':>11}{'the article':>13}{'quoted it':>11}")
+        requests = ordinary_requests(args.chat_val, args.requests)
+        print(f"and of {len(requests)} ordinary requests from {os.path.basename(args.chat_val)}, the replies that called a tool")
+        print(f"{'':26}{'looked up':>11}{'the article':>13}{'quoted it':>11}{'tool, ordinary':>16}")
         for name, model, mtok, _ in loaded:
-            print(f"{name:26}" + "".join(f"{c:>{w}}" for c, w in zip(wiki_scores(model.to(device).eval(), mtok, questions, db),
-                                                                     (11, 13, 11), strict=True)))
+            model.to(device).eval()
+            scores = (*wiki_scores(model, mtok, questions, db), tool_calls(model, mtok, requests))
+            print(f"{name:26}" + "".join(f"{c:>{w}}" for c, w in zip(scores, (11, 13, 11, 16), strict=True)))
             model.cpu()
     else:
         print("loss on the correct answer's tokens (lower: the model finds it likelier); * = the fact was trimmed away")

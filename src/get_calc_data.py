@@ -102,21 +102,22 @@ def calc_conversation(r):
     return ([{"role": "system", "content": r.choice(SYSTEMS)}] if r.random() < 0.3 else []) + messages
 
 # The first n smoltalk conversations of path of at most max_chars characters (~4 a token) in which no user message asks
-# for arithmetic.
-def chats(path, n, max_chars):
+# for arithmetic, and that skip(messages), if given, doesn't rule out.
+def chats(path, n, max_chars, skip=None):
     out = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             messages = json.loads(line)["messages"]
             if (sum(len(m["content"]) for m in messages) <= max_chars
-                    and not any(m["role"] == "user" and ARITHMETIC.search(m["content"]) for m in messages)):
+                    and not any(m["role"] == "user" and ARITHMETIC.search(m["content"]) for m in messages)
+                    and not (skip and skip(messages))):
                 out.append(messages)
                 if len(out) == n:
                     break
     return out
 
-def write(out, generated, chat_file, n_chats, max_chars, seed, what=None):
-    rows = generated + chats(chat_file, n_chats, max_chars)
+def write(out, generated, chat_file, n_chats, max_chars, seed, what=None, skip=None):
+    rows = generated + chats(chat_file, n_chats, max_chars, skip)
     random.Random(seed).shuffle(rows)
     with open(out + ".part", "w", encoding="utf-8") as f:
         f.writelines(json.dumps({"messages": m}, ensure_ascii=False) + "\n" for m in rows)
