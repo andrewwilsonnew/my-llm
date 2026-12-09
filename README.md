@@ -27,7 +27,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
 | `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup), and the conversations that teach it to |
-| `src/rag/`, `src/get_rag_index.py` | Retrieval (RAG): embeddings, the Chroma store, and indexing your documents into it |
+| `src/rag/`, `src/get_rag_index.py`, `src/get_rag_data.py` | Retrieval (RAG): embeddings, the reranker, the Chroma store, indexing your documents, and the SQuAD conversations that teach reading |
 | `src/mcp_tools/`, `src/get_wiki_index.py` | Model Context Protocol (official SDK): the bridge that gives a chat model a server's tools, the Wikipedia server, and the index it looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
@@ -321,19 +321,49 @@ python src/serve.py data/chat_wiki.safetensors --rag notes
   with `transformers` on this machine's GPU, not by Chroma (`rag/embed.py`). `--embedder` picks another; the index
   and the server must use the same one.
 - **Passages** are paragraphs packed up to 800 characters (`get_rag_index.py --size`). Re-indexing a file replaces
-  its passages. Each question gets at most 3 (`--rag-k`), at most 1,500 characters in all, and only those within
-  cosine distance 0.34 (`--rag-distance`), so a question the documents don't cover gets none.
+  its passages. Each question gets at most 3 (`--rag-k`), at most 1,500 characters in all.
+- **A reranker** (`rag/rerank.py`, `cross-encoder/ms-marco-MiniLM-L6-v2`, 22M parameters) reads the question and each
+  of the 20 nearest passages together and orders them; those it scores below 0 (`--rag-min-score`) are left out, so
+  a question the documents don't cover gets none. `--rerank none` uses the embedding alone, keeping passages within
+  cosine distance 0.34 (`--rag-distance`).
 - **In the prompt**, a model fine-tuned for tools (`chat_wiki`) sees the passages as a search it made,
   `search( question)` and a tool result of "file: passage", the shape it learned to quote from; a model without
   tools gets them as a system message. The page shows them in brackets, like a tool call.
 
-Tried on this README and `docs/plan-1b.md` as the documents (97 passages, indexed in 4 seconds). Retrieval found the
-passage holding the answer in the top 3 for 4 of 6 questions about them; 400-character passages did worse (3 of 6).
-The nearest passages of questions the documents answer were 0.26-0.35 away, and of those they don't ("Who was Alan
-Turing?", "How do I bake sourdough bread?") 0.42-0.49, except "Write a haiku about the sea." at 0.345, since the
-README talks about haikus. The models are the weak part: given a passage holding the answer, `chat_wiki` quotes the
-passage's start, as it was trained to with Wikipedia, rather than picking out the answer, and `chat_long` repeats
-itself. A fine-tune on question-passage-answer examples (SQuAD, say) is what would teach them to answer from it.
+Retrieval, on 300 SQuAD validation questions over its 2,067 paragraphs (`python src/evaluate.py retrieval`):
+
+| | answering paragraph first | in the top 3 | off-topic requests given passages (of 40) |
+|---|---|---|---|
+| embedding only | 194 | 239 | 0 |
+| + MiniLM reranker | **238** | **261** | 0 |
+| + `BAAI/bge-reranker-base` (278M) | 128 | 162 | 0 |
+
+The reranker's cut-off of 0 loses 6 of the 261 (2%) and keeps out every off-topic request ("Write a haiku about
+autumn."). The larger bge reranker doing worse than none is suspect (more likely how it is called than the model)
+and wasn't looked into, since the small one wins.
+
+**Answering from passages** (`get_rag_data.py`, `pod/rag.sh`): on this README as the documents, `chat_wiki` quoted
+the start of a passage whatever was asked. `chat_rag` is `chat_long` fine-tuned on `get_wiki_data.py`'s mix plus
+8,000 SQuAD questions, each with its paragraph among two from other articles (or, for 15%, only theirs) in serve.py's
+format, replying with the paragraph's sentence that holds the answer, or that the passages don't say. On an A100
+($2.19/h; no RTX 4090 was free) the run took 21 minutes and about $0.77, the fine-tune 129 seconds (26,190
+conversations, 2.06M trained tokens, val 1.978 -> 0.696). On 300 held-out SQuAD questions (`evaluate.py rag`) and the
+earlier evaluations, greedy:
+
+| | holds the answer (of 237) | ...in a reply of <= 250 chars | wrongly "don't say" | right "don't say" (of 63) | mean reply |
+|---|---|---|---|---|---|
+| `chat_wiki` | 135 | 85 | 3 | 1 | 224 chars |
+| `chat_rag` | 124 | **96** | 42 | **27** | 154 chars |
+
+| | Wikipedia: that article | quoted | tool, ordinary | tool, creative | arithmetic |
+|---|---|---|---|---|---|
+| `chat_wiki` | 194 | 155 | 0 | 7 | 191 |
+| `chat_rag` | 191 | 136 | 1 | 0 | 186 |
+
+So the fine-tune is a trade: shorter replies that more often pick out the answer, and an honest "the passages don't
+say" four times in ten where `chat_wiki` almost never says it, but also that reply on 18% of questions it could have
+answered, and slightly less quoting and arithmetic. `chat_wiki` stays the default; `chat_rag` suits `--rag` over
+documents, where not making an answer up matters more.
 
 ## Web UI
 
@@ -344,7 +374,22 @@ A chat checkpoint from `finetune.py` gets a Chat view (with an optional system p
 Repeat penalty (default 1.1 on the page, `--repetition-penalty` for `sample.py`, 1.0 = off) makes tokens from the last
 256 less likely, dividing a positive logit by it and multiplying a negative one. Small models loop easily: on the
 Wikipedia base model 28% of generated 3-token sequences were repeats at 1.0, 2.9% at 1.1 and 0.6% at 1.2 (chat model:
-15.4%, 2.5%, 1.1%), averaged over 3 prompts x 3 seeds. Much higher starts avoiding words an answer needs.
+15.4%, 2.5%, 1.1%), averaged over 3 prompts x 3 seeds. Much higher starts avoiding words an answer needs. A chat
+reply penalises only its own tokens, not the prompt's: penalising those stopped the model copying from what a tool
+returned. For `chat_wiki` at the page's sampling (temperature 0.8, top-k 50), on 40 open-ended requests, 40
+Wikipedia questions and 40 sums:
+
+| penalty | on | open-ended replies looping | Wikipedia openings quoted | sums right |
+|---|---|---|---|---|
+| 1.0 | | 7 | 28 | 34 |
+| 1.1 | prompt and reply | 0 | 19 | 33 |
+| 1.2 | prompt and reply | 0 | 8 | 32 |
+| 1.3 | prompt and reply | 0 | 3 | 26 |
+| **1.1** | **reply only** | **0** | **27** | **34** |
+| 1.2 | reply only | 0 | 27 | 34 |
+| 1.3 | reply only | 1 | 20 | 33 |
+
+One sampled reply per question, so differences of one or two are noise.
 
 ```sh
 python src/serve.py                                   # every *.pt in data/

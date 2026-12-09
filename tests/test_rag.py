@@ -220,3 +220,14 @@ def test_penalising_only_the_reply_leaves_the_prompt_free_to_copy(tiny_model):
     greedy = lambda **kw: [t.item() for t in model.stream(with_it, 3, temperature=1e-4, top_k=1, repetition_penalty=50.0, **kw)]
     assert greedy(penalise_prompt=False)[0] == model.generate(with_it, 1, temperature=1e-4, top_k=1)[0, -1].item()
     assert greedy()[0] != greedy(penalise_prompt=False)[0]  # the prompt's tokens are penalised by default
+
+def test_chat_replies_penalise_only_their_own_tokens(chat_tok):
+    seen = []
+    class Recording(Calls):
+        def stream(self, idx, n, **kw):
+            seen.append(kw["penalise_prompt"])
+            return super().stream(idx, n, **kw)
+    model = Recording([chat_tok.encode("Hi!") + [chat_tok.eot]])
+    "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "hello"}], 200, 50, 0.8, 50, 1.1))
+    assert seen == [False]
+    assert list(serve.stream(Recording([[chat_tok.eot]]), chat_tok, [1], 5, 0.8, 50, 1.1)) == [] and seen[-1] is True
