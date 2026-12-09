@@ -166,6 +166,17 @@ function bubble(role, text) {
   return d;
 }
 
+// A reply as serve.py streams it: text, with each tool call it ran shown as " [call = result] ". The history keeps
+// those as the messages the model was trained on (an assistant message ending in the call, then the tool's result),
+// so on the next turn it sees its calls as calls, not as bracketed text.
+function replyMessages(answer) {
+  const parts = answer.split(/ \[(\w+\(.*?\)) = ([^\]]*)\] /), out = [];
+  for (let i = 0; i + 2 < parts.length; i += 3)
+    out.push({role: "assistant", content: parts[i].trim(), tool_call: parts[i + 1]}, {role: "tool", content: parts[i + 2]});
+  out.push({role: "assistant", content: parts[parts.length - 1].trim()});
+  return out;
+}
+
 async function send() {
   if (controller) { controller.abort(); return; }
   const text = $("msg").value.trim();
@@ -183,7 +194,7 @@ async function send() {
     answer += t; reply.textContent = answer; reply.scrollIntoView({block: "end"});
   });
   if (ok) {
-    history.push({role: "assistant", content: answer.trim()});  // a stopped reply stays in the history as far as it got
+    history.push(...replyMessages(answer));  // a stopped reply stays in the history as far as it got
   } else {  // the request failed: leave no unanswered turn behind, and give the text back to retry
     history.pop();
     reply.remove();

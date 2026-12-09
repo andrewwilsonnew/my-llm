@@ -1,14 +1,18 @@
 # Evaluations behind the README's long-context results.
 #   positions: loss by position on held-out Wikipedia articles, for models with different context windows.
 #   chat: how likely chat models find a known correct answer, after a fact given N turns back or a question asked late.
+#   calc: how often chat models get arithmetic right, with the calculator for a model that calls it (tools/).
 # Usage: python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch
 #        python src/evaluate.py chat data/chat.safetensors data/chat_long.safetensors
-import argparse, os
+#        python src/evaluate.py calc data/chat_long.safetensors data/chat_calc.safetensors
+import argparse, os, random, re
 import pyarrow.parquet as pq
 import torch
 import torch.nn.functional as F
 from chat import chat_prompt, encode_message
 from common import data_path, load_checkpoint, pick_device
+from get_calc_data import KINDS, follow_up
+from serve import chat_reply
 from wikiclean import format_article
 
 # The articles of a get_wikipedia.py shard that train.py held out for validation: with documents, every Nth (N =
@@ -83,9 +87,39 @@ def chat_cases(fillers=(0, 4, 8, 12)):
               for n in (fillers[0], fillers[-1])]
     return cases
 
+# Questions from get_calc_data.py's templates, `per_kind` of each kind (with a seed the training data doesn't use), as
+# (kind, the question, the calculator's answer to it).
+def calc_questions(per_kind, seed=1234):
+    r, out = random.Random(seed), []
+    for kind in dict.fromkeys(k for k in KINDS if k is not follow_up):  # in order, without plain's repeat
+        for _ in range(per_kind):
+            convo = kind(r)
+            out.append((kind.__name__, convo[0]["content"], convo[2]["content"]))
+    return out
+
+CALL_SHOWN = re.compile(r" \[\w+\(.*?\) = [^\]]*\] ")  # how chat_reply shows a call and its result
+
+# Whether the model's own words in `reply` (not the calculator results shown in it) hold the number `expected`, to
+# the penny: replies about money round to two places. Also whether it called a tool.
+def score_reply(reply, expected):
+    words = CALL_SHOWN.sub(" ", reply)
+    numbers = [float(x.replace(",", "")) for x in re.findall(r"-?\d[\d,]*(?:\.\d+)?", words)]
+    return any(abs(x - float(expected)) < 0.006 for x in numbers), CALL_SHOWN.search(reply) is not None
+
+# Greedy replies (top_k 1) to each question, as serve.py would give them; counts right answers and calls by kind.
+def calc_scores(model, tok, questions, reply_tokens=100):
+    room = model.cfg.seq_len - reply_tokens
+    scores = {}
+    for kind, question, expected in questions:
+        reply = "".join(chat_reply(model, tok, [{"role": "user", "content": question}], room, reply_tokens, 1.0, 1, 1.0))
+        right, called = score_reply(reply, expected)
+        row = scores.setdefault(kind, [0, 0, 0])
+        row[0], row[1], row[2] = row[0] + right, row[1] + called, row[2] + 1
+    return scores
+
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("eval", choices=["positions", "chat"])
+    p.add_argument("eval", choices=["positions", "chat", "calc"])
     p.add_argument("models", nargs="+", help="checkpoints to compare (.safetensors or .pt)")
     p.add_argument("--shard", default=data_path("wikipedia-00000.parquet"), help="positions: a Wikipedia shard")
     p.add_argument("--length", type=int, default=2048, help="positions: tokens of each article to score")
@@ -93,11 +127,12 @@ def main(argv=None):
     p.add_argument("--articles", type=int, help="positions: score at most this many articles")
     p.add_argument("--stretch", action="store_true",
                    help="positions: also score each shorter-context model stretched to --length (GPT.extend_context)")
+    p.add_argument("--per-kind", type=int, default=20, help="calc: questions of each kind")
     args = p.parse_args(argv)
     device = pick_device()
     loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
     tok = loaded[0][2]
-    if any(t.state() != tok.state() for _, _, t, _ in loaded):
+    if args.eval != "calc" and any(t.state() != tok.state() for _, _, t, _ in loaded):
         raise SystemExit("the models must share a tokenizer, so their losses are over the same tokens")
     if args.eval == "positions":
         seqs = held_out_articles(args.shard, tok, args.length, args.val_frac, args.articles)
@@ -116,6 +151,18 @@ def main(argv=None):
         print(f"{'':40}" + "".join(f"{f'{a}-{a + 511}':>11}" for a in buckets))
         for label, losses in rows:
             print(f"{label:40}" + "".join(f"{v:>11.3f}" for v in losses))
+    elif args.eval == "calc":
+        questions = calc_questions(args.per_kind)
+        print(f"right answers (and calculator calls) of {args.per_kind} questions of each kind, greedy replies")
+        table = []
+        for _, model, mtok, _ in loaded:
+            table.append(calc_scores(model.to(device).eval(), mtok, questions))
+            model.cpu()
+        print(f"{'':14}" + "".join(f"{n:>26}" for n, *_ in loaded))
+        for kind in table[0]:
+            print(f"{kind:14}" + "".join(f"{f'{s[kind][0]} ({s[kind][1]})':>26}" for s in table))
+        print(f"{'all':14}" + "".join(f"{f'{sum(r[0] for r in s.values())} ({sum(r[1] for r in s.values())}) of {len(questions)}':>26}"
+                                      for s in table))
     else:
         print("loss on the correct answer's tokens (lower: the model finds it likelier); * = the fact was trimmed away")
         print(f"{'':24}{'context':>9}" + "".join(f"{n:>26}" for n, *_ in loaded))
