@@ -253,7 +253,11 @@ python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensor
   query that is an article's title (any case) gets the article's opening paragraphs; anything else gets the paragraph
   that best matches its words (BM25, title matches weighted 10x). A result is at most 1,000 characters (~250
   tokens), since it shares the 2,048-token context. One shard is ~2.4% of the articles (Alan Turing and Albedo are in
-  it, Paris isn't); `--shards 41` indexes all of them, after an 11GB download.
+  it, Paris isn't). `--shards 41` indexes all of them, after an 11GB download: 5,879,726 articles, 22.4GB, 31 minutes
+  on this Mac in under 1GB of memory. Even then many of the best-known articles are missing, because the dataset
+  itself lacks them: of 35 famous titles tried, only 9 are there (Albert Einstein and France are; Paris, London,
+  Japan, the Moon, DNA and Shakespeare aren't, and their opening sentences appear nowhere in the 6.4M articles). The
+  pretraining text, cut from the same dataset, lacks them too.
 - **MCP** (`src/mcp_tools/`), with the official SDK (`mcp` 2.x). `mcp_tools/wikipedia_server.py` serves the lookup
   over stdio, or over Streamable HTTP with `--http PORT`. `serve.py --mcp SERVER` (repeatable) offers a server's
   tools to the model: a command it starts, or a URL. `--mcp-tools a,b` keeps only some, since a model knows only the
@@ -261,28 +265,33 @@ python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensor
   keeps each session open on an event loop in a background thread. A call's one argument goes to the tool's first
   required parameter, or is the arguments if it is a JSON object, and a result is cut to 1,200 characters.
 - **The data** (`get_wiki_data.py`): 8,000 conversations, each asking about an article in one of 9 phrasings, calling
-  `wikipedia(title)`, getting the tool's real result and replying with the article's first sentence or two, copied
-  from it; mixed with 4,000 calculator conversations (so the fine-tune keeps that) and 2,000 short smoltalk ones.
+  `wikipedia( title)`, getting the tool's real result and replying with the article's first sentence or two, copied
+  from it; mixed with 4,000 calculator conversations (so the fine-tune keeps that), 6,000 short smoltalk ones that
+  don't open with a factual question, and all ~100 short creative requests in smoltalk ("Write a story about..."),
+  twice: requests a tool doesn't help with, answered directly.
+- **The space in `wikipedia( title)`** matters: the title follows a space in the question ("about Albedo"), and a
+  word's tokens after a space differ from its tokens after a bracket (" albedo" is one token, "(albedo" is "(", "al",
+  "bedo"). Without it the model must re-spell the title's first word as it copies it, which is where the first run
+  went wrong in all 28 of its 28 wrong lookups ("Iris Yamashita" became "Eris Yamashita", "Örebro" "Olebro").
   Validation's articles (a twentieth, by a hash of the title) are never trained on, and `evaluate.py wiki` asks
   about those: did the reply look something up, look up that article, and quote its opening.
 
-`pod/wiki.sh` on a Runpod RTX 4090 ($0.89/h, Secure Cloud) took 34 minutes and about $0.50, of which the fine-tune
-was 114 seconds (875 steps of 16 conversations; val 2.249 -> **0.358**). On 200 questions about held-out articles,
+A first run, before the space and the no-tool conversations (`wikipedia(title)`, 2,000 smoltalk ones), on a Runpod
+RTX 4090 ($0.89/h, Secure Cloud) took 34 minutes and about $0.50, of which the fine-tune was 114 seconds (875 steps of 16 conversations; val 2.249 -> **0.358**). On 200 questions about held-out articles,
 greedy (`python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensors`):
 
 | | looked something up | looked up that article | quoted its opening |
 |---|---|---|---|
 | `chat_long` | 0 | 0 | 0 |
-| `chat_wiki` | 199 | 172 | 153 |
+| `chat_wiki`, first run | 199 | 172 | 153 |
 
-And arithmetic, as in the Calculator section (20 questions of each kind): `chat_wiki` 182 of 200 against
+And arithmetic, as in the Calculator section (20 questions of each kind): 182 of 200 against
 `chat_calc`'s 191, having seen half as many calculator conversations; its plain sums dropped most (13 of 20).
 
-The questions follow the training templates, with the title written as it is. Asked freely it does less well:
-"Tell me about albedo." looked up "Energizing" and quoted a paragraph about Schick razors, and "Write a haiku about
-autumn." looked up Autumn instead of writing one. It calls a tool for almost everything, since the only
-conversations it saw without one were the 2,000 smoltalk ones; examples where it should answer unaided are the next
-thing the data needs.
+Asked freely it did less well. "Tell me about albedo." looked up "Energizing" and quoted a paragraph about Schick
+razors (the tokens problem above: lowercase as such made no difference, 37 of 40 held-out titles right lowercase
+against 39 as written). And it called a tool on 27 of 40 short creative requests ("Write a haiku about autumn."
+looked up Autumn), though on only 3 of 100 ordinary smoltalk ones; `evaluate.py wiki` now counts both.
 
 ## Web UI
 
