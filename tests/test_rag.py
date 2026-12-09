@@ -163,6 +163,7 @@ def test_serve_rag_option(chroma, no_server, monkeypatch, capsys):
     import rag.embed
     monkeypatch.setattr(rag.embed, "Embedder", lambda model, device: bag_of_words)
     monkeypatch.setattr(serve, "retrieve", None)
+    monkeypatch.setattr(serve, "rag_collection", None)
     with pytest.raises(SystemExit, match="collection handbook is empty"):
         serve.main(["c.pt", "--rag", "handbook"])
     Store("handbook", bag_of_words).add("hr.md", ["Holiday requests [see p. 2] go through the HR portal.",
@@ -174,6 +175,7 @@ def test_serve_rag_option(chroma, no_server, monkeypatch, capsys):
 
 def test_retrieval_is_off_without_rag(chat_tok, no_server, monkeypatch):
     monkeypatch.setattr(serve, "retrieve", None)
+    monkeypatch.setattr(serve, "rag_collection", None)
     monkeypatch.setattr(serve, "start_rag", lambda args: pytest.fail("retrieval started without --rag"))
     serve.main(["c.pt"])
     assert serve.retrieve is None
@@ -185,11 +187,13 @@ def test_serve_reranks_by_default(chroma, no_server, monkeypatch, capsys):
     monkeypatch.setattr(rag.embed, "Embedder", lambda model, device: bag_of_words)
     monkeypatch.setattr(rag.rerank, "Reranker", lambda model, device: lambda q, texts: [("wifi" in t) - 0.5 for t in texts])
     monkeypatch.setattr(serve, "retrieve", None)
+    monkeypatch.setattr(serve, "rag_collection", None)
     Store("handbook", bag_of_words).add("hr.md", ["Holiday requests go through the HR portal.",
                                                   "The wifi password changes every Monday."])
     serve.main(["c.pt", "--rag", "handbook"])
     assert "reranked by cross-encoder/ms-marco-MiniLM-L6-v2" in capsys.readouterr().out
     assert serve.retrieve("holiday requests") == "hr.md: The wifi password changes every Monday."  # the reranker's pick
+    assert serve.rag_collection == "handbook"  # for the page
 
 def test_store_search_with_a_reranker(chroma):
     s = Store("docs", bag_of_words)
