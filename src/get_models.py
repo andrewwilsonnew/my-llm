@@ -1,6 +1,7 @@
 # Downloads trained checkpoints from the project's GitHub releases into data/: by default the 2,048-token Wikipedia
 # base model and its chat fine-tune (models-v2, ~400MB each), or any named ones, including the 1,024-token originals
-# and the small Shakespeare models (models-v1), and chat_wiki, which calls the calculator and Wikipedia (models-v3);
+# and the small Shakespeare models (models-v1), chat_wiki, which calls the calculator and Wikipedia (models-v3), and
+# chat_python, which also runs Python in a sandbox (models-v4);
 # see the README's Results and the release notes for how each was
 # trained. Each file is checked against the SHA-256 GitHub records for it: a corrupt download is deleted, and a local
 # file that doesn't match (an older upload under the same name) is fetched again.
@@ -10,6 +11,7 @@ from common import data_path, download
 
 URL = "https://github.com/andrewwilsonnew/my-llm/releases/download/{}/{}.safetensors"
 MODELS = {  # name -> (release, SHA-256)
+    "chat_python": ("models-v4", "3c6ab42b45c2187411a3fcf96d1381b613063dd8ab8359d4bbdfe17aad151d22"),
     "chat_wiki": ("models-v3", "59cf0af88d9bdeb14db8ccd98368252bbd88271af0b87201e1d3bc91bd8a0e34"),
     "wiki_long": ("models-v2", "dd19123895b28c4edab346b028edc97b2972837c32ae0c23f38fcf47bd9b7d41"),
     "chat_long": ("models-v2", "c101e850df9eb01dcb06b973b8d147304f4afcab1c0be8d92dfe3290db37f692"),

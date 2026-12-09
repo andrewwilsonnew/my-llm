@@ -48,7 +48,9 @@ The full-Wikipedia base model and its chat fine-tune (see Results) are on GitHub
 [models-v2](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v2) with a 2,048-token context
 (`wiki_long`, `chat_long`), and [models-v1](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v1) with the
 original 1,024 (`wiki_full`, `chat`) and the small Shakespeare models. [models-v3](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v3)
-has `chat_wiki`, `chat_long` fine-tuned to call the calculator and look things up in Wikipedia (see Wikipedia and MCP).
+has `chat_wiki`, `chat_long` fine-tuned to call the calculator and look things up in Wikipedia (see Wikipedia and MCP),
+and [models-v4](https://github.com/andrewwilsonnew/my-llm/releases/tag/models-v4) `chat_python`, which also runs Python in a
+sandbox (see Python sandbox).
 
 ```sh
 python src/get_models.py      # -> data/wiki_long.safetensors, data/chat_long.safetensors (models-v2)
@@ -56,6 +58,8 @@ python src/get_models.py wiki_full chat shakespeare_complete_bpe1024   # or any 
 python src/serve.py           # chat with chat_long.safetensors, or complete text with wiki_long.safetensors
 python src/get_models.py chat_wiki && python src/get_wiki_index.py   # the tool-calling model, and its Wikipedia index
 python src/serve.py data/chat_wiki.safetensors --mcp "python src/mcp_tools/wikipedia_server.py"
+python src/get_models.py chat_python   # and Python, in Docker:
+python src/serve.py data/chat_python.safetensors --mcp "python src/mcp_tools/wikipedia_server.py" --allow-python
 ```
 
 They are `.safetensors` files: the weights as plain tensors, with the config, tokenizer and training stats as JSON in
