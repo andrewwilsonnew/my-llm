@@ -6,8 +6,8 @@ from common import data_path, load_checkpoint, pick_device
 from chat import CALL, ROLES, chat_prompt, role_ids
 from tokenizer import encode_prompt
 from tools import TOOLS, run_tool
-from tools.wikipedia import cut
 from mcp_tools.client import connect
+from rag.prompt import passages, query as search_query
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -83,7 +83,7 @@ def has_tools(tok):  # a model fine-tuned for tools has the call token (chat.py)
 # shows them in brackets, like a tool call, and sends them back with the history. Nothing is added when no passage
 # is near enough to the question.
 def with_passages(tok, convo, found):
-    query = " ".join(convo[-1]["content"].split())[:200].replace("[", "(").replace("]", ")").replace(") = ", ") - ")
+    query = search_query(convo[-1]["content"])
     if has_tools(tok):
         convo = convo + [{"role": "assistant", "content": "", "tool_call": f"search( {query})"},
                          {"role": "tool", "content": found}]
@@ -216,8 +216,6 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(self, "path", "").startswith("/api/info"):  # path is unset for a malformed request line
             super().log_message(fmt, *a)
 
-RAG_CHARS = 1500  # ~375 tokens of passages: they share the 2,048-token context with the conversation
-
 def start_rag(args):
     global retrieve
     from rag.embed import Embedder  # loaded only for --rag: transformers takes seconds to import
@@ -225,10 +223,14 @@ def start_rag(args):
     store = Store(args.rag, Embedder(args.embedder, device), args.chroma)
     if not store.count():
         raise SystemExit(f"Chroma collection {args.rag} is empty; index documents with get_rag_index.py")
-    # Square brackets made round ones: the page marks the passages, like a tool's result, with square brackets.
-    retrieve = lambda question: cut("\n\n".join(f"{source}: {text}" for source, text, _ in store.search(
-        question, args.rag_k, args.rag_distance)), RAG_CHARS).replace("[", "(").replace("]", ")")
-    print(f"retrieval: {store.count():,} passages in {args.rag} at {args.chroma}", flush=True)
+    rerank = None
+    if args.rerank != "none":
+        from rag.rerank import Reranker
+        rerank = Reranker(args.rerank, device)
+    retrieve = lambda question: passages([(source, text) for source, text, _ in store.search(
+        question, args.rag_k, 2.0 if rerank else args.rag_distance, rerank, min_score=args.rag_min_score)])
+    print(f"retrieval: {store.count():,} passages in {args.rag} at {args.chroma}"
+          f"{f', reranked by {args.rerank}' if rerank else ''}", flush=True)
 
 def main(argv=None):
     p = argparse.ArgumentParser()
@@ -243,7 +245,10 @@ def main(argv=None):
     p.add_argument("--chroma", default="http://localhost:8765", help="--rag: the Chroma server's URL")
     p.add_argument("--rag-k", type=int, default=3, help="--rag: passages per question, at most")
     p.add_argument("--rag-distance", type=float, default=0.34,
-                   help="--rag: leave out passages farther than this from the question (cosine distance, 0-2)")
+                   help="--rag without a reranker: leave out passages farther than this from the question (cosine distance, 0-2)")
+    p.add_argument("--rerank", default="cross-encoder/ms-marco-MiniLM-L6-v2",
+                   help="--rag: a cross-encoder to order the nearest 20 passages, or none (rag/rerank.py)")
+    p.add_argument("--rag-min-score", type=float, default=0.0, help="--rag with a reranker: leave out passages scored below this")
     p.add_argument("--embedder", default="BAAI/bge-small-en-v1.5", help="--rag: the embedding model get_rag_index.py used")
     args = p.parse_args(argv)
     global local_only

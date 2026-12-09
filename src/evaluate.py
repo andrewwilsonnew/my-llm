@@ -3,10 +3,16 @@
 #   chat: how likely chat models find a known correct answer, after a fact given N turns back or a question asked late.
 #   calc: how often chat models get arithmetic right, with the calculator for a model that calls it (tools/).
 #   wiki: how often chat models look up held-out Wikipedia articles and answer from the result (tools/wikipedia.py).
+#   rag: how often chat models answer a held-out SQuAD question from passages holding the answer, and say so when
+#        the passages don't (get_rag_data.py's format, as serve.py --rag gives them).
+#   retrieval: how often the search finds the paragraph that answers a SQuAD question, by embedding alone and with
+#        each reranker (rag/; needs the Chroma server; takes no models).
 # Usage: python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch
 #        python src/evaluate.py chat data/chat.safetensors data/chat_long.safetensors
 #        python src/evaluate.py calc data/chat_long.safetensors data/chat_calc.safetensors
 #        python src/evaluate.py wiki data/chat_calc.safetensors data/chat_wiki.safetensors
+#        python src/evaluate.py rag data/chat_wiki.safetensors data/chat_rag.safetensors
+#        python src/evaluate.py retrieval
 import argparse, os, random, re
 import pyarrow.parquet as pq
 import torch
@@ -15,6 +21,8 @@ from chat import chat_prompt, encode_message
 from common import data_path, load_checkpoint, pick_device
 from get_calc_data import KINDS, chats, follow_up
 from get_wiki_data import QUESTIONS, asks_a_fact, opening, titles
+from get_rag_data import reading_conversation, squad
+import serve
 from serve import chat_reply
 import tools
 from tools.wikipedia import connect, lookup
@@ -158,10 +166,66 @@ def tool_calls(model, tok, requests, reply_tokens=40):  # a call comes first if 
     return sum(CALL_SHOWN.search("".join(chat_reply(model, tok, [{"role": "user", "content": q}], room, reply_tokens,
                                                     1.0, 1, 1.0))) is not None for q in requests)
 
+# Held-out SQuAD questions, n of them, a share with passages from other articles only, as (question, the passages
+# text, the answers or None). Built as get_rag_data.py builds its conversations, from the validation split.
+def rag_questions(n, none_share=0.2, seed=1234):
+    r, by_context = random.Random(seed), {}
+    for row in squad("validation"):
+        by_context.setdefault(row["context"], row)
+    firsts, out = list(by_context.values()), []
+    r.shuffle(firsts)
+    for row in firsts:
+        answerable = r.random() >= none_share
+        others = [o for o in r.sample(firsts, 8) if o["title"] != row["title"]]
+        if convo := reading_conversation(r, row, others, answerable):
+            out.append((row["question"], convo[-2]["content"], row["answers"]["text"] if answerable else None))
+            if len(out) == n:
+                break
+    return out
+
+DECLINED = re.compile(r"don't say|doesn't say|couldn't find|can't find|don't answer|not (in|mentioned)|no information", re.I)
+
+# Greedy replies to each question with its passages retrieved for it (through serve.py's --rag path). Counts, of the
+# questions the passages answer, the replies that hold an answer; and of those they don't, the replies that say so.
+def rag_scores(model, tok, questions, reply_tokens=80):
+    room, right, declined = model.cfg.seq_len - reply_tokens, 0, 0
+    for question, text, answers in questions:
+        serve.retrieve = lambda q, text=text: text
+        reply = CALL_SHOWN.sub(" ", "".join(chat_reply(model, tok, [{"role": "user", "content": question}], room,
+                                                       reply_tokens, 1.0, 1, 1.0)))
+        if answers:
+            right += any(a.lower() in reply.lower() for a in answers)
+        else:
+            declined += bool(DECLINED.search(reply))
+    serve.retrieve = None
+    return right, declined
+
+# The SQuAD validation paragraphs in a Chroma collection (indexed once), and n of their questions as (question, the
+# paragraph that answers it).
+def retrieval_questions(store, n, seed=1234):
+    rows = squad("validation")
+    by_title = {}
+    for row in rows:
+        by_title.setdefault(row["title"], {})[row["context"]] = None  # in order, once each
+    if store.count() != sum(map(len, by_title.values())):
+        for title, contexts in by_title.items():
+            store.add(title, list(contexts))
+    return [(row["question"], row["context"]) for row in random.Random(seed).sample(rows, n)]
+
+# How often the answering paragraph comes first, and is in the top 3; and how many off-topic requests (CREATIVE) get
+# passages at all, at the cut-off serve.py uses.
+def retrieval_scores(store, questions, rerank=None, max_distance=0.34, min_score=0.0):
+    first = top3 = 0
+    for question, context in questions:
+        texts = [t for _, t, _ in store.search(question, 3, 2.0, rerank)]
+        first, top3 = first + (texts[:1] == [context]), top3 + (context in texts)
+    off = sum(bool(store.search(q, 3, max_distance, rerank, min_score=min_score)) for q in CREATIVE)
+    return first, top3, off
+
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("eval", choices=["positions", "chat", "calc", "wiki"])
-    p.add_argument("models", nargs="+", help="checkpoints to compare (.safetensors or .pt)")
+    p.add_argument("eval", choices=["positions", "chat", "calc", "wiki", "rag", "retrieval"])
+    p.add_argument("models", nargs="*", help="checkpoints to compare (.safetensors or .pt)")
     p.add_argument("--shard", default=data_path("wikipedia-00000.parquet"), help="positions: a Wikipedia shard")
     p.add_argument("--length", type=int, default=2048, help="positions: tokens of each article to score")
     p.add_argument("--val-frac", type=float, default=0.005, help="positions: the runs' --val-frac (every 200th article)")
@@ -173,7 +237,16 @@ def main(argv=None):
     p.add_argument("--questions", type=int, default=200, help="wiki: how many to ask")
     p.add_argument("--requests", type=int, default=100, help="wiki: ordinary requests, from --chat-val, that need no tool")
     p.add_argument("--chat-val", default=data_path("chat_val.jsonl"), help="wiki: held-out smoltalk (get_chat_data.py)")
+    p.add_argument("--squad", type=int, default=300, help="rag, retrieval: SQuAD validation questions to ask")
+    p.add_argument("--collection", default="squad-validation", help="retrieval: the Chroma collection to index them in")
+    p.add_argument("--chroma", default="http://localhost:8765", help="retrieval: the Chroma server")
+    p.add_argument("--rerankers", default="cross-encoder/ms-marco-MiniLM-L6-v2,BAAI/bge-reranker-base",
+                   help="retrieval: cross-encoders to compare with embedding alone (comma-separated)")
     args = p.parse_args(argv)
+    if args.eval == "retrieval":
+        return retrieval(args)
+    if not args.models:
+        p.error(f"{args.eval} needs the models to evaluate")
     device = pick_device()
     loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
     tok = loaded[0][2]
@@ -208,6 +281,15 @@ def main(argv=None):
             print(f"{kind:14}" + "".join(f"{f'{s[kind][0]} ({s[kind][1]})':>26}" for s in table))
         print(f"{'all':14}" + "".join(f"{f'{sum(r[0] for r in s.values())} ({sum(r[1] for r in s.values())}) of {len(questions)}':>26}"
                                       for s in table))
+    elif args.eval == "rag":
+        questions = rag_questions(args.squad)
+        answerable = sum(a is not None for *_, a in questions)
+        print(f"of {answerable} held-out SQuAD questions whose passages hold the answer, greedy replies that give it; and "
+              f"of {len(questions) - answerable} whose passages don't, replies that say so")
+        for name, model, mtok, _ in loaded:
+            right, declined = rag_scores(model.to(device).eval(), mtok, questions)
+            print(f"{name:26}{right:>6} of {answerable}{declined:>8} of {len(questions) - answerable}")
+            model.cpu()
     elif args.eval == "wiki":
         db = connect(args.index)
         questions = wiki_questions(db, args.questions)
@@ -234,6 +316,20 @@ def main(argv=None):
                 model.cpu()
             context = sum(len(encode_message(tok, m)[0]) for m in convo)
             print(f"{label:24}{context:>9}" + "".join(f"{c:>26}" for c in cells))
+
+def retrieval(args):
+    from rag.embed import Embedder
+    from rag.rerank import Reranker
+    from rag.store import Store
+    device = pick_device()
+    store = Store(args.collection, Embedder(device=device), args.chroma)
+    questions = retrieval_questions(store, args.squad)
+    print(f"of {len(questions)} SQuAD validation questions over {store.count():,} paragraphs, the answering paragraph "
+          f"first and in the top 3; and of {len(CREATIVE)} off-topic requests, those given passages")
+    for name in ["embedding only", *args.rerankers.split(",")]:
+        rerank = None if name == "embedding only" else Reranker(name, device)
+        first, top3, off = retrieval_scores(store, questions, rerank)
+        print(f"{name:40}{first:>6}{top3:>6}{off:>6}")
 
 if __name__ == "__main__":
     main()

@@ -194,8 +194,9 @@ class GPT(nn.Module):
     # after it, a token's context can be up to seq_len/4 shorter than the uncached path's full window.
     @torch.no_grad()
     def stream(self, idx, max_new, temperature=0.8, top_k=50, use_cache=True, repetition_penalty=1.0, repeat_window=256,
-               no_penalty_ids=()):
+               no_penalty_ids=(), penalise_prompt=True):
         T, cache, keep = self.cfg.seq_len, None, self.cfg.seq_len
+        start = 0 if penalise_prompt else idx.shape[1]  # tokens before this position are never penalised
         exempt = torch.tensor(sorted(no_penalty_ids), device=idx.device, dtype=idx.dtype)
         for _ in range(max_new):
             if not use_cache:
@@ -207,8 +208,8 @@ class GPT(nn.Module):
             else:
                 logits, _ = self(idx[:, -1:], cache=cache)
             logits = logits[:, -1].float()  # only the last position predicts the new token
-            if repetition_penalty != 1.0:
-                recent = idx[:, -repeat_window:]  # a token repeated in the window is penalised once, not per repeat
+            if repetition_penalty != 1.0 and idx.shape[1] > start:
+                recent = idx[:, max(start, idx.shape[1] - repeat_window):]  # a repeat is penalised once, not per repeat
                 score = logits.gather(1, recent)
                 penalised = torch.where(score > 0, score / repetition_penalty, score * repetition_penalty)
                 logits.scatter_(1, recent, torch.where(torch.isin(recent, exempt), score, penalised))

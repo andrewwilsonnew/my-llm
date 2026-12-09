@@ -47,10 +47,17 @@ class Store:
     def count(self):
         return self.collection.count()
 
-    # The k passages nearest the query, nearest first, as (source, text, distance), leaving out any farther than
-    # max_distance: a question the documents don't cover then gets nothing, not their least-bad passages.
-    def search(self, query, k=3, max_distance=1.0):
-        r = self.collection.query(query_embeddings=self.embed([query], query=True), n_results=k,
+    # The k passages that best match the query, best first, as (source, text, score). By embedding alone the score is
+    # the cosine distance, and passages farther than max_distance are left out: a question the documents don't cover
+    # then gets nothing, not their least-bad passages. With a reranker, the nearest `candidates` by embedding are
+    # scored by it instead, and kept from the highest score down if they reach min_score.
+    def search(self, query, k=3, max_distance=1.0, rerank=None, candidates=20, min_score=0.0):
+        r = self.collection.query(query_embeddings=self.embed([query], query=True), n_results=candidates if rerank else k,
                                   include=["documents", "metadatas", "distances"])
-        return [(m["source"], d, dist) for d, m, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0],
-                                                             strict=True) if dist <= max_distance]
+        found = [(m["source"], d, dist) for d, m, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0],
+                                                              strict=True) if dist <= max_distance]
+        if rerank and found:
+            scored = zip(found, rerank(query, [text for _, text, _ in found]), strict=True)
+            found = [(source, text, score) for (source, text, _), score in sorted(scored, key=lambda f: -f[1])
+                     if score >= min_score]
+        return found[:k]
