@@ -1,5 +1,5 @@
 # Builds data/wiki_train.jsonl and data/wiki_val.jsonl for finetune.py: conversations that teach a chat model to look
-# things up with the wikipedia tool (served by mcp/wikipedia_server.py), mixed with calculator conversations so a
+# things up with the wikipedia tool (served by mcp_tools/wikipedia_server.py), mixed with calculator conversations so a
 # model fine-tuned from chat_calc keeps using that, and short ordinary smoltalk ones so it keeps chatting.
 # A lookup conversation asks about an article from the index (data/wikipedia.db, from get_wiki_index.py), calls
 # wikipedia(title), gets what the tool really returns for it, and replies with the article's first sentence or two,

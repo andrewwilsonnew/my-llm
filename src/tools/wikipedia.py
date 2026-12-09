@@ -2,7 +2,7 @@ import re, sqlite3
 from wikiclean import is_prose, strip_tail
 
 # Wikipedia lookup over a local full-text index (SQLite's FTS5, in the standard library): get_wiki_index.py builds it
-# from the Wikipedia text the models were trained on, and mcp/wikipedia_server.py serves lookup() to serve.py.
+# from the Wikipedia text the models were trained on, and mcp_tools/wikipedia_server.py serves lookup() to serve.py.
 # A query that names an article (any case) gets the start of that article; anything else gets the paragraph that best
 # matches its words. Either way at most MAX_CHARS characters (~250 tokens): the result shares a 2,048-token context
 # with the conversation.

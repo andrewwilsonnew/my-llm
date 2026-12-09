@@ -27,7 +27,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
 | `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup), and the conversations that teach it to |
-| `src/mcp/`, `src/get_wiki_index.py` | Model Context Protocol client and servers (stdio), and the Wikipedia index the `wikipedia` server looks up |
+| `src/mcp_tools/`, `src/get_wiki_index.py` | Model Context Protocol (official SDK): the bridge that gives a chat model a server's tools, the Wikipedia server, and the index it looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
@@ -242,7 +242,7 @@ python src/get_wiki_index.py            # -> data/wikipedia.db: one shard, 143,9
 python src/get_wiki_data.py             # -> data/wiki_train.jsonl, data/wiki_val.jsonl (after get_chat_data.py)
 python src/finetune.py data/chat_long.safetensors --data data/wiki_train.jsonl --val data/wiki_val.jsonl \
     --out data/chat_wiki.safetensors --batch 16 --eval-every 200
-python src/serve.py data/chat_wiki.safetensors --mcp "python src/mcp/wikipedia_server.py"
+python src/serve.py data/chat_wiki.safetensors --mcp "python src/mcp_tools/wikipedia_server.py"
 python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensors
 ```
 
@@ -253,14 +253,13 @@ python src/evaluate.py wiki data/chat_long.safetensors data/chat_wiki.safetensor
   query that is an article's title (any case) gets the article's opening paragraphs; anything else gets the paragraph
   that best matches its words (BM25, title matches weighted 10x). A result is at most 1,000 characters (~250
   tokens), since it shares the 2,048-token context. One shard is ~2.4% of the articles (Alan Turing and Albedo are in
-  it, Paris isn't); `--shards 41` indexes all of them, after a ~17GB download.
-- **MCP** (`src/mcp/`): a client and a minimal server for MCP's stdio transport (JSON-RPC, one message per line), in
-  the standard library rather than the official `mcp` package and its dependencies. `mcp/wikipedia_server.py` serves
-  the lookup. `serve.py --mcp COMMAND` (repeatable) starts a server and offers its tools to the model, and
-  `--mcp-tools a,b` keeps only some: a model knows only the tools it was fine-tuned on. A call's one argument goes
-  to the tool's first required parameter, or is the arguments if it is a JSON object, and a result is cut to 1,200
-  characters. The client also works with other servers: against the reference `@modelcontextprotocol/server-everything`
-  it lists all 16 tools and calls `echo`.
+  it, Paris isn't); `--shards 41` indexes all of them, after an 11GB download.
+- **MCP** (`src/mcp_tools/`), with the official SDK (`mcp` 2.x). `mcp_tools/wikipedia_server.py` serves the lookup
+  over stdio, or over Streamable HTTP with `--http PORT`. `serve.py --mcp SERVER` (repeatable) offers a server's
+  tools to the model: a command it starts, or a URL. `--mcp-tools a,b` keeps only some, since a model knows only the
+  tools it was fine-tuned on. The SDK is async and `serve.py`'s requests run on threads, so `mcp_tools/client.py`
+  keeps each session open on an event loop in a background thread. A call's one argument goes to the tool's first
+  required parameter, or is the arguments if it is a JSON object, and a result is cut to 1,200 characters.
 - **The data** (`get_wiki_data.py`): 8,000 conversations, each asking about an article in one of 9 phrasings, calling
   `wikipedia(title)`, getting the tool's real result and replying with the article's first sentence or two, copied
   from it; mixed with 4,000 calculator conversations (so the fine-tune keeps that) and 2,000 short smoltalk ones.

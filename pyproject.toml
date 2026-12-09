@@ -11,6 +11,7 @@ dependencies = [
     "pyarrow>=26",  # only for src/get_wikipedia.py
     "numpy>=2.5.5",  # not used directly: without it torch warns "Failed to initialize NumPy" on every run
     "safetensors>=0.8.0",
+    "mcp>=2.3",  # the MCP SDK (src/mcp_tools/): v2, where FastMCP is MCPServer
 ]
 
 [dependency-groups]
