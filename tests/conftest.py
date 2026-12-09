@@ -40,6 +40,13 @@ def chat_tok(bpe):  # the tiny BPE plus the chat role and tool-call tokens
     tok.add_special(CHAT_TOKENS)
     return tok
 
+# A one-conversation get_wiki_data.py mix in data/, for the scripts that add to it (get_rag_data.py, get_python_data.py).
+def wiki_mix(data):
+    import json
+    for name in ("train", "val"):
+        (data / f"wiki_{name}.jsonl").write_text(
+            json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello."}]}) + "\n")
+
 # serve.main() with a server that returns at once instead of serving forever, so a test can call main() and then look
 # at what it set up.
 @pytest.fixture

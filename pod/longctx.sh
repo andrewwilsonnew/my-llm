@@ -3,13 +3,8 @@
 # window on a quarter of Wikipedia, then redoes the chat fine-tune at that length. ~1h15m on one H100 SXM.
 # Run on the pod from /workspace: nohup my-llm/pod/longctx.sh > /workspace/run.log 2>&1 &
 # Each step's start is logged as "=== HH:MM:SS step"; the last touches /workspace/DONE for watchdog.sh.
-set -euo pipefail
-step() { echo; echo "=== $(date -u +%H:%M:%S) $*"; }
-cd "$(dirname "$0")/.."
-export PATH=$HOME/.local/bin:$PATH
-py() { uv run --no-sync python "$@"; }
-step setup
-pod/setup.sh
+# shellcheck source=pod/common.sh
+. "$(dirname "$0")/common.sh"  # set -e, step, py, and setup.sh
 step downloads: the base model and chat data in the background, a quarter of Wikipedia meanwhile
 py src/get_models.py wiki_full > /workspace/get_models.log 2>&1 & models=$!
 py src/get_chat_data.py > /workspace/get_chat_data.log 2>&1 & chat=$!

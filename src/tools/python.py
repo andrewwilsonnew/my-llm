@@ -1,4 +1,4 @@
-import subprocess, uuid
+import subprocess, sys, uuid
 
 # Runs Python the model wrote, in a throwaway Docker container, and returns what it printed or the error, for the
 # model to read. The code comes from a model, so it is treated as hostile: no network, a read-only filesystem but
@@ -40,13 +40,30 @@ def run_python(code, image=IMAGE, timeout=TIMEOUT):
         return f"error: no result in {timeout} seconds"
     except FileNotFoundError:
         return "error: Docker isn't installed, so Python can't run"
-    out = (r.stdout + r.stderr).strip()
-    if r.returncode == 137:  # SIGKILL: the timeout above, or memory
+    if r.returncode == 125:  # Docker's own failure: not running, image missing
+        return f"error: the sandbox didn't start: {r.stderr.strip()}"
+    return result(r.stdout + r.stderr, r.returncode in (137, -9), timeout)
+
+def result(out, killed, timeout):  # what the model is given: the output, why it stopped if killed, at most MAX_OUTPUT
+    out = out.strip()
+    if killed:  # SIGKILL: the time limit, or memory
         out = f"{out}\nerror: stopped after {timeout} seconds or for using too much memory".strip()
-    elif r.returncode == 125:  # Docker's own failure: not running, image missing
-        out = f"error: the sandbox didn't start: {r.stderr.strip()}"
     out = out or "(no output)"
     return out if len(out) <= MAX_OUTPUT else out[:MAX_OUTPUT // 2] + "\n...\n" + out[-MAX_OUTPUT // 2:]
+
+# For evaluate.py on a rented GPU, which has no Docker: the code in a plain subprocess, with the same time limit and
+# a memory one, giving the same results as run_python. Not a sandbox: only for a throwaway machine. Never serve.py.
+def run_unsandboxed(code, timeout=TIMEOUT):
+    def limits():  # pragma: no cover (runs in the child, after the fork)
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    try:
+        r = subprocess.run([sys.executable, "-I", "-"], input=source(code), capture_output=True, text=True,
+                           timeout=timeout, cwd="/tmp", preexec_fn=limits if sys.platform == "linux" else None)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or ""
+        return result(out.decode(errors="replace") if isinstance(out, bytes) else out, True, timeout)
+    return result(r.stdout + r.stderr, False, timeout)
 
 def available(image=IMAGE):  # Docker running and the image present (pulled if missing): (ok, why not)
     try:

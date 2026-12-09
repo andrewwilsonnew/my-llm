@@ -5,6 +5,7 @@
 #   wiki: how often chat models look up held-out Wikipedia articles and answer from the result (tools/wikipedia.py).
 #   rag: how often chat models answer a held-out SQuAD question from passages holding the answer, and say so when
 #        the passages don't (get_rag_data.py's format, as serve.py --rag gives them).
+#   python: how often chat models answer held-out get_python_data.py questions by running code (tools/python.py).
 #   retrieval: how often the search finds the paragraph that answers a SQuAD question, by embedding alone and with
 #        each reranker (rag/; needs the Chroma server; takes no models).
 # Usage: python src/evaluate.py positions data/wiki_full.safetensors data/wiki_long.safetensors --stretch
@@ -12,6 +13,7 @@
 #        python src/evaluate.py calc data/chat_long.safetensors data/chat_calc.safetensors
 #        python src/evaluate.py wiki data/chat_calc.safetensors data/chat_wiki.safetensors
 #        python src/evaluate.py rag data/chat_wiki.safetensors data/chat_rag.safetensors
+#        python src/evaluate.py python data/chat_wiki.safetensors data/chat_python.safetensors
 #        python src/evaluate.py retrieval
 import argparse, os, random, re
 import pyarrow.parquet as pq
@@ -21,6 +23,7 @@ from chat import chat_prompt, encode_message
 from common import data_path, load_checkpoint, pick_device
 from get_calc_data import KINDS, chats, follow_up
 from get_wiki_data import QUESTIONS, asks_a_fact, opening, titles
+from get_python_data import KINDS as PY_KINDS, output
 from get_rag_data import reading_conversation, squad
 import serve
 from serve import chat_reply
@@ -200,6 +203,34 @@ def rag_scores(model, tok, questions, reply_tokens=80):
     serve.retrieve = None
     return right, declined
 
+# get_python_data.py's questions, per_kind of each kind with a seed training doesn't use, as (kind, question, the
+# answer: what the right code prints, and for "is it prime?" the reply's yes or no).
+def python_questions(per_kind, seed=1234):
+    r, out = random.Random(seed), []
+    for kind in PY_KINDS:
+        for _ in range(per_kind):
+            question, code, reply = kind(r)
+            printed = output(code)
+            out.append((kind.__name__, question, reply(printed).split(",")[0] if printed in ("True", "False") else printed))
+    return out
+
+PY_RESULT = re.compile(r" \[python\(.*?\) = ([^\]]*)\] ")
+
+# Greedy replies, with the python tool running what the model writes (run_python in Docker, or run_unsandboxed
+# where there is none: a rented GPU). Counts by kind: replies that ran code, whose code ran without an error, and
+# that give the answer in the model's own words.
+def python_scores(model, tok, questions, run, reply_tokens=150):
+    room, scores = model.cfg.seq_len - reply_tokens, {}
+    tools.TOOLS["python"] = run
+    for kind, question, answer in questions:
+        reply = "".join(chat_reply(model, tok, [{"role": "user", "content": question}], room, reply_tokens, 1.0, 1, 1.0))
+        results = PY_RESULT.findall(reply)
+        ran = any(not (x.startswith(("Traceback", "error")) or "Error:" in x) for x in results)
+        row = scores.setdefault(kind, [0, 0, 0])
+        for i, hit in enumerate((bool(results), ran, answer in CALL_SHOWN.sub(" ", reply))):
+            row[i] += hit
+    return scores
+
 # The SQuAD validation paragraphs in a Chroma collection (indexed once), and n of their questions as (question, the
 # paragraph that answers it).
 def retrieval_questions(store, n, seed=1234):
@@ -224,7 +255,7 @@ def retrieval_scores(store, questions, rerank=None, max_distance=0.34, min_score
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("eval", choices=["positions", "chat", "calc", "wiki", "rag", "retrieval"])
+    p.add_argument("eval", choices=["positions", "chat", "calc", "wiki", "rag", "python", "retrieval"])
     p.add_argument("models", nargs="*", help="checkpoints to compare (.safetensors or .pt)")
     p.add_argument("--shard", default=data_path("wikipedia-00000.parquet"), help="positions: a Wikipedia shard")
     p.add_argument("--length", type=int, default=2048, help="positions: tokens of each article to score")
@@ -232,7 +263,7 @@ def main(argv=None):
     p.add_argument("--articles", type=int, help="positions: score at most this many articles")
     p.add_argument("--stretch", action="store_true",
                    help="positions: also score each shorter-context model stretched to --length (GPT.extend_context)")
-    p.add_argument("--per-kind", type=int, default=20, help="calc: questions of each kind")
+    p.add_argument("--per-kind", type=int, default=20, help="calc, python: questions of each kind")
     p.add_argument("--index", default=data_path("wikipedia.db"), help="wiki: the index from get_wiki_index.py")
     p.add_argument("--questions", type=int, default=200, help="wiki: how many to ask")
     p.add_argument("--requests", type=int, default=100, help="wiki: ordinary requests, from --chat-val, that need no tool")
@@ -250,7 +281,7 @@ def main(argv=None):
     device = pick_device()
     loaded = [(os.path.basename(m), *load_checkpoint(m)) for m in args.models]
     tok = loaded[0][2]
-    if args.eval not in ("calc", "wiki") and any(t.state() != tok.state() for _, _, t, _ in loaded):
+    if args.eval not in ("calc", "wiki", "rag", "python") and any(t.state() != tok.state() for _, _, t, _ in loaded):
         raise SystemExit("the models must share a tokenizer, so their losses are over the same tokens")
     if args.eval == "positions":
         seqs = held_out_articles(args.shard, tok, args.length, args.val_frac, args.articles)
@@ -290,6 +321,21 @@ def main(argv=None):
             right, declined = rag_scores(model.to(device).eval(), mtok, questions)
             print(f"{name:26}{right:>6} of {answerable}{declined:>8} of {len(questions) - answerable}")
             model.cpu()
+    elif args.eval == "python":
+        from tools.python import available, run_python, run_unsandboxed
+        sandboxed = available()[0]
+        questions = python_questions(args.per_kind)
+        print(f"of {args.per_kind} questions of each kind, greedy replies that ran code / without an error / gave the "
+              f"answer ({'in the Docker sandbox' if sandboxed else 'unsandboxed: no Docker here'})")
+        table = []
+        for _, model, mtok, _ in loaded:
+            table.append(python_scores(model.to(device).eval(), mtok, questions, run_python if sandboxed else run_unsandboxed))
+            model.cpu()
+        print(f"{'':14}" + "".join(f"{n:>28}" for n, *_ in loaded))
+        for kind in table[0]:
+            print(f"{kind:14}" + "".join(f"{'%d / %d / %d' % tuple(s[kind]):>28}" for s in table))
+        print(f"{'all':14}" + "".join(f"{'%d / %d / %d of %d' % (*(sum(r[i] for r in s.values()) for i in range(3)), len(questions)):>28}"
+                                      for s in table))
     elif args.eval == "wiki":
         db = connect(args.index)
         questions = wiki_questions(db, args.questions)

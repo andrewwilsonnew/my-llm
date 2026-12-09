@@ -4,13 +4,8 @@
 # and chat_wiki (models-v3), whose mix had no reading. ~40 minutes on one RTX 4090.
 # Run on the pod from /workspace: nohup my-llm/pod/rag.sh > /workspace/run.log 2>&1 &
 # Each step's start is logged as "=== HH:MM:SS step"; the last touches /workspace/DONE for watchdog.sh.
-set -euo pipefail
-step() { echo; echo "=== $(date -u +%H:%M:%S) $*"; }
-cd "$(dirname "$0")/.."
-export PATH=$HOME/.local/bin:$PATH
-py() { uv run --no-sync python "$@"; }
-step setup
-pod/setup.sh
+# shellcheck source=pod/common.sh
+. "$(dirname "$0")/common.sh"  # set -e, step, py, and setup.sh
 step downloads: chat_long and chat_wiki in the background, chat data, a Wikipedia shard and SQuAD meanwhile
 py src/get_models.py chat_long chat_wiki > /workspace/get_models.log 2>&1 & models=$!
 py src/get_chat_data.py 1

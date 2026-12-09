@@ -83,14 +83,20 @@ def test_store_replaces_a_files_passages_and_searches_by_distance(chroma):
     assert found[0][2] < 0.5 < found[1][2]
     assert [f[0] for f in s.search("holiday requests", k=2, max_distance=0.5)] == ["hr.md"]  # the far one left out
 
-def test_embedder(tmp_path):
-    from transformers import BertConfig, BertModel, BertTokenizerFast
-    vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "represent", "holiday", "requests", "wifi", "password"]
-    (tmp_path / "vocab.txt").write_text("\n".join(vocab))
-    BertTokenizerFast(str(tmp_path / "vocab.txt")).save_pretrained(tmp_path)
+# A tiny random BERT of the given kind, saved with a tokenizer for these words, as a Hugging Face model directory.
+def tiny_bert(path, model_class, words, **config):
+    from transformers import BertConfig, BertTokenizerFast
+    vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", *words]
+    (path / "vocab.txt").write_text("\n".join(vocab))
+    BertTokenizerFast(str(path / "vocab.txt")).save_pretrained(path)
     torch.manual_seed(0)
-    BertModel(BertConfig(vocab_size=len(vocab), hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
-                         intermediate_size=32)).save_pretrained(tmp_path)
+    model_class(BertConfig(vocab_size=len(vocab), hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
+                           intermediate_size=32, **config)).save_pretrained(path)
+    return str(path)
+
+def test_embedder(tmp_path):
+    from transformers import BertModel
+    tiny_bert(tmp_path, BertModel, ["represent", "holiday", "requests", "wifi", "password"])
     embed = Embedder(str(tmp_path), query_prefix="represent ")
     passages = embed(["holiday requests", "wifi password", "wifi"], batch=2)  # two batches
     assert len(passages) == 3 and all(abs(sum(x * x for x in v) - 1) < 1e-5 for v in passages)  # normalised
@@ -201,14 +207,9 @@ def test_store_search_with_a_reranker(chroma):
     assert asked == [3, 3]
 
 def test_reranker(tmp_path):
-    from transformers import BertConfig, BertForSequenceClassification, BertTokenizerFast
+    from transformers import BertForSequenceClassification
     from rag.rerank import Reranker
-    vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "holiday", "requests", "wifi", "password"]
-    (tmp_path / "vocab.txt").write_text("\n".join(vocab))
-    BertTokenizerFast(str(tmp_path / "vocab.txt")).save_pretrained(tmp_path)
-    torch.manual_seed(0)
-    BertForSequenceClassification(BertConfig(vocab_size=len(vocab), hidden_size=16, num_hidden_layers=1, num_attention_heads=2,
-                                             intermediate_size=32, num_labels=1)).save_pretrained(tmp_path)
+    tiny_bert(tmp_path, BertForSequenceClassification, ["holiday", "requests", "wifi", "password"], num_labels=1)
     scores = Reranker(str(tmp_path))("holiday", ["holiday requests", "wifi password", "wifi"], batch=2)
     assert len(scores) == 3 and all(isinstance(x, float) for x in scores) and len(set(scores)) == 3
 

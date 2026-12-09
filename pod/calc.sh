@@ -3,13 +3,8 @@
 # then evaluate.py's calc and chat scores for both. ~30 minutes on one RTX 4090, mostly setup and downloads.
 # Run on the pod from /workspace: nohup my-llm/pod/calc.sh > /workspace/run.log 2>&1 &
 # Each step's start is logged as "=== HH:MM:SS step"; the last touches /workspace/DONE for watchdog.sh.
-set -euo pipefail
-step() { echo; echo "=== $(date -u +%H:%M:%S) $*"; }
-cd "$(dirname "$0")/.."
-export PATH=$HOME/.local/bin:$PATH
-py() { uv run --no-sync python "$@"; }
-step setup
-pod/setup.sh
+# shellcheck source=pod/common.sh
+. "$(dirname "$0")/common.sh"  # set -e, step, py, and setup.sh
 step downloads: chat_long in the background, one shard of chat data meanwhile
 py src/get_models.py chat_long > /workspace/get_models.log 2>&1 & models=$!
 py src/get_chat_data.py 1

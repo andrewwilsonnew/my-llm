@@ -1,4 +1,5 @@
-import json, random
+import random
+from conftest import wiki_mix
 import pytest
 import evaluate
 import get_rag_data
@@ -66,9 +67,7 @@ def test_get_rag_data_adds_reading_to_the_wiki_mix(run_script, tmp_path, monkeyp
     monkeypatch.setattr(get_rag_data, "squad", lambda split: rows(8 if split == "train" else 4))
     with pytest.raises(SystemExit, match="get_wiki_data.py"):
         run_script("get_rag_data.py")
-    for name in ("train", "val"):
-        (tmp_path / "data" / f"wiki_{name}.jsonl").write_text(
-            json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello."}]}) + "\n")
+    wiki_mix(tmp_path / "data")
     out = run_script("get_rag_data.py", "--train", 10, "--val", 5)
     assert "rag_train.jsonl: 10 reading conversations (passages up to 1,500 characters) and 1 from wiki_train.jsonl" in out
     assert "rag_val.jsonl: 5 reading" in out

@@ -9,7 +9,7 @@
 # copied from the result: copying from its context is what a small model does reliably, and the point of the tool is
 # that the answer comes from the passage, not from the model's memory. Validation takes different articles.
 # Usage: python src/get_wiki_data.py [--train 8000] [--val 400] [--calc-share 0.5] [--chat-share 0.25]   (after get_chat_data.py)
-import argparse, os, random, re, zlib
+import argparse, json, os, random, re, zlib
 from common import data_path
 from get_calc_data import SYSTEMS, calc_conversation, chats, write
 from tools.wikipedia import connect, lookup
@@ -51,6 +51,22 @@ def lookup_conversation(r, db, title):
             {"role": "assistant", "content": r.choice(LEAD_INS), "tool_call": f"wikipedia( {title})"},
             {"role": "tool", "content": result},
             {"role": "assistant", "content": r.choice(OPENINGS) + opening(text)}]
+
+# This mix for split name ("train" or "val") with the conversations `new` added, shuffled and written to
+# data/<prefix>_<name>.jsonl: how get_rag_data.py and get_python_data.py build theirs. Returns how many came from the mix.
+def add_to_mix(name, new, prefix, seed):
+    mix = data_path(f"wiki_{name}.jsonl")
+    if not os.path.exists(mix):
+        raise SystemExit(f"{mix} not found: run get_wiki_data.py first")
+    rows = [json.loads(line) for line in open(mix, encoding="utf-8")]
+    n = len(rows)
+    rows += [{"messages": m} for m in new]
+    random.Random(seed).shuffle(rows)
+    out = data_path(f"{prefix}_{name}.jsonl")
+    with open(out + ".part", "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    os.rename(out + ".part", out)
+    return out, n
 
 def main(argv=None):
     p = argparse.ArgumentParser()
