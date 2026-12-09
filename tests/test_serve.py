@@ -133,11 +133,15 @@ def post(url, body):
 def test_page_and_checkpoint_list(server):
     status, page = get(server + "/")
     assert status == 200 and "<title>my-llm</title>" in page
-    assert json.loads(get(server + "/api/checkpoints")[1])["checkpoints"] == ["base.pt", "chat.pt", "my run.pt", "broken.safetensors"]
+    listing = json.loads(get(server + "/api/checkpoints")[1])
+    assert listing["checkpoints"] == ["base.pt", "chat.pt", "my run.pt", "broken.safetensors"]
+    assert listing["tools"] == ["calculator"] and listing["rag"] is None  # what the page shows a chat model can use
+    assert 'id="tools"' in page
 
 def test_info(server):
     base, chat = (json.loads(get(f"{server}/api/info/{n}")[1]) for n in ("base.pt", "chat.pt"))
     assert (base["chat"], chat["chat"]) == (False, True)
+    assert (base["tools"], chat["tools"]) == (False, True)  # chat.pt has the tool-call token
     assert chat["vocab"] == base["vocab"] + len(CHAT_TOKENS) - 1 and chat["base"] == "base.pt"
     with pytest.raises(urllib.error.HTTPError) as e:
         get(server + "/api/info/nope.pt")

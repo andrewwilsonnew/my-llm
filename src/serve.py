@@ -14,6 +14,7 @@ from rag.prompt import passages, query as search_query
 HERE = os.path.dirname(os.path.abspath(__file__))
 CKPTS = {}  # name -> path, filled from the command line in main()
 device = pick_device()
+rag_collection = None  # with --rag: the Chroma collection, shown on the page
 retrieve = None  # with --rag: a function from a question to the passages to answer it from, or "" when none fit
 lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
 loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
@@ -28,7 +29,7 @@ def load(name):
         model, tok, ckpt = load_checkpoint(CKPTS[name])
         info = {"step": ckpt["step"], "val": ckpt["val"], "tokenizer": ckpt.get("tokenizer", {"kind": "char"})["kind"],
                 "vocab": tok.vocab_size, "params": sum(p.numel() for p in model.parameters()),
-                "chat": bool(ckpt.get("chat")), "base": ckpt.get("base"), **ckpt["cfg"]}
+                "chat": bool(ckpt.get("chat")), "tools": has_tools(tok), "base": ckpt.get("base"), **ckpt["cfg"]}
         loaded[name] = (model.to(device).eval(), tok, info)
     return loaded[name]
 
@@ -150,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             self.send(200, open(os.path.join(HERE, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
         elif self.path == "/api/checkpoints":
-            self.send(200, {"checkpoints": list(CKPTS), "device": device})
+            self.send(200, {"checkpoints": list(CKPTS), "device": device, "tools": list(TOOLS), "rag": rag_collection})
         elif self.path.startswith("/api/info/"):
             name = unquote(self.path[len("/api/info/"):])  # the page sends encodeURIComponent(name)
             if name not in CKPTS:
@@ -225,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *a)
 
 def start_rag(args):
-    global retrieve
+    global retrieve, rag_collection
     from rag.embed import Embedder  # loaded only for --rag: transformers takes seconds to import
     from rag.store import Store
     store = Store(args.rag, Embedder(args.embedder, device), args.chroma)
@@ -237,6 +238,7 @@ def start_rag(args):
         rerank = Reranker(args.rerank, device)
     retrieve = lambda question: passages([(source, text) for source, text, _ in store.search(
         question, args.rag_k, 2.0 if rerank else args.rag_distance, rerank, min_score=args.rag_min_score)])
+    rag_collection = args.rag
     print(f"retrieval: {store.count():,} passages in {args.rag} at {args.chroma}"
           f"{f', reranked by {args.rerank}' if rerank else ''}", flush=True)
 
