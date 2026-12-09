@@ -11,7 +11,7 @@
 # Usage: python src/get_wiki_data.py [--train 8000] [--val 400] [--calc-share 0.5] [--chat-share 0.25]   (after get_chat_data.py)
 import argparse, os, random, re, zlib
 from common import data_path
-from get_calc_data import SYSTEMS, calc_conversation, write
+from get_calc_data import SYSTEMS, calc_conversation, chats, write
 from tools.wikipedia import connect, lookup
 
 QUESTIONS = ["Tell me about {}.", "What is {}?", "Who or what is {}?", "What do you know about {}?",
@@ -22,7 +22,12 @@ OPENINGS = ["", "", "", "According to Wikipedia: ", "From Wikipedia: ", "Here's 
 # A conversation whose first message asks for a fact ("What is...", "Who was...", "Tell me about..."): the lookup's job.
 FACTUAL = re.compile(r"\s*(what|who|whom|whose|which|when|where|why|how (many|much|old|long|big|far|tall)|tell me|"
                      r"describe|explain what|define|give me (some )?(info|facts|a summary)|is|are|was|were|did|does)\b", re.I)
-asks_a_fact = lambda messages: bool(FACTUAL.match(next(m["content"] for m in messages if m["role"] == "user")))
+# A short request for writing ("Write a story about a snowboarding competition."): the kind of question that names a
+# topic and most looks like a lookup. Smoltalk has only ~100 under 200 characters, so the mix takes them all, twice.
+CREATIVE = re.compile(r"\b(poem|haiku|story|joke|limerick|song|verse|rhyme|slogan|tagline)\b", re.I)
+first_request = lambda messages: next(m["content"] for m in messages if m["role"] == "user")
+short_creative = lambda messages: len(first_request(messages)) < 200 and bool(CREATIVE.search(first_request(messages)))
+asks_a_fact = lambda messages: bool(FACTUAL.match(first_request(messages)))
 SENTENCE = re.compile(r"(?<=[a-z0-9)]{2}[.!?])\s+(?=[A-Z])")  # a sentence end, not "St. Louis" or "U.S. Navy"
 
 def opening(text, chars=120):  # sentences from the start of text, at least chars of them where there are, at most two
@@ -69,8 +74,10 @@ def main(argv=None):
         lookups = [([{"role": "system", "content": r.choice(SYSTEMS)}] if r.random() < 0.3 else [])
                    + lookup_conversation(r, db, t) for t in r.sample(pool, min(n, len(pool)))]
         calcs = [calc_conversation(r) for _ in range(round(n * args.calc_share))]
-        write(data_path(f"wiki_{name}.jsonl"), lookups + calcs, chat_file, round(n * args.chat_share), args.chat_chars,
-              seed, f"{len(lookups):,} lookup and {len(calcs):,} calculator conversations", asks_a_fact)
+        creative = chats(chat_file, 10**9, args.chat_chars, lambda m: asks_a_fact(m) or not short_creative(m)) * 2
+        write(data_path(f"wiki_{name}.jsonl"), lookups + calcs + creative, chat_file, round(n * args.chat_share),
+              args.chat_chars, seed, f"{len(lookups):,} lookup, {len(calcs):,} calculator and {len(creative):,} short "
+              "creative conversations", asks_a_fact)
 
 if __name__ == "__main__":
     main()

@@ -16,8 +16,10 @@ def articles(n):
 def chat_file(path, n):
     rows = ([[{"role": "user", "content": f"Who was person {i}?"}, {"role": "assistant", "content": "Someone."}]
              for i in range(20)]
-            + [[{"role": "user", "content": f"Write a poem about cats {i}"}, {"role": "assistant", "content": "Cats purr."}]
-               for i in range(n)])
+            + [[{"role": "user", "content": f"Help me plan a trip {i}"}, {"role": "assistant", "content": "Go by train."}]
+               for i in range(n)]
+            + [[{"role": "user", "content": f"Write a haiku about rain {i}."}, {"role": "assistant", "content": "Rain."}]
+               for i in range(3)])
     path.write_text("".join(json.dumps({"messages": m}) + "\n" for m in rows))
 
 def test_asks_a_fact():
@@ -44,11 +46,12 @@ def test_generates_lookups_whose_results_match_the_tool(run_script, tmp_path, ch
     for name in ("train", "val"):
         chat_file(tmp_path / "data" / f"chat_{name}.jsonl", 500)
     out = run_script("get_wiki_data.py", "--train", 100, "--val", 10)
-    assert "wiki_train.jsonl: 100 lookup and 50 calculator conversations and 75 from" in out
+    assert "wiki_train.jsonl: 100 lookup, 50 calculator and 6 short creative conversations and 75 from" in out
     db = connect(tmp_path / "data" / "wikipedia.db")
     rows = [json.loads(line)["messages"] for line in open(tmp_path / "data" / "wiki_train.jsonl")]
     lookups = [m for m in rows if any(x.get("tool_call", "").startswith("wikipedia(") for x in m)]
-    assert len(rows) == 225 and len(lookups) == 100
+    assert len(rows) == 231 and len(lookups) == 100
+    assert sum(m[0]["content"] == "Write a haiku about rain 0." for m in rows) == 2  # every short creative one, twice
     assert not any(m[0]["content"].startswith("Who was person") for m in rows)  # factual chats: the lookup's job
     for m in lookups:
         call, result, reply = m[-3:]
