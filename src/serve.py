@@ -6,7 +6,7 @@ from common import data_path, load_checkpoint, pick_device
 from chat import CALL, ROLES, chat_prompt, role_ids
 from tokenizer import encode_prompt
 from tools import TOOLS, run_tool
-from mcp.client import connect
+from mcp_tools.client import connect
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -196,8 +196,9 @@ def main(argv=None):
     p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/, except resumable .last.pt files)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--mcp", action="append", default=[], metavar="COMMAND",
-                   help='an MCP server to start for its tools, e.g. "python src/mcp/wikipedia_server.py"; repeatable')
+    p.add_argument("--mcp", action="append", default=[], metavar="SERVER",
+                   help='an MCP server whose tools to offer: a command to start, e.g. "python src/mcp_tools/wikipedia_server.py", '
+                        'or a URL; repeatable')
     p.add_argument("--mcp-tools", metavar="NAMES", help="offer only these of the MCP servers' tools (comma-separated)")
     args = p.parse_args(argv)
     global local_only
