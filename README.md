@@ -27,6 +27,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
 | `src/tools/`, `src/get_calc_data.py`, `src/get_wiki_data.py` | Tools a chat model can call (a calculator, Wikipedia lookup), and the conversations that teach it to |
+| `src/rag/`, `src/get_rag_index.py` | Retrieval (RAG): embeddings, the Chroma store, and indexing your documents into it |
 | `src/mcp_tools/`, `src/get_wiki_index.py` | Model Context Protocol (official SDK): the bridge that gives a chat model a server's tools, the Wikipedia server, and the index it looks up |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
@@ -298,6 +299,40 @@ The first run called `wikipedia(title)` with no space and mixed in 2,000 smoltal
 Schick razors (the tokens problem above: lowercase as such made no difference, 37 of 40 held-out titles right
 lowercase against 39 as written), and "Write a haiku about autumn." looked up Autumn. The retrained model looks up
 albedo and writes the haiku (badly). "Tell me about Paris." still quotes a cycling race: there is no Paris article.
+
+## Retrieval (RAG)
+
+`serve.py --rag COLLECTION` answers from your own documents: before the model replies, it searches a Chroma
+collection with the question and puts the nearest passages in front of the model.
+
+```sh
+docker run -d --name my-llm-chroma --restart unless-stopped -p 127.0.0.1:8765:8000 \
+    -v "$PWD/data/chroma:/data" -e ANONYMIZED_TELEMETRY=False chromadb/chroma
+python src/get_rag_index.py ~/notes --collection notes     # every .txt and .md file under ~/notes
+python src/serve.py data/chat_wiki.safetensors --rag notes
+```
+
+- **Chroma** stores the passages and finds the nearest ones; it runs as a server (Docker above, data in
+  `data/chroma/`), and `serve.py` and `get_rag_index.py` use its thin client, `chromadb-client`. The full `chromadb`
+  package can't be installed here: it needs `onnxruntime`, which has no build for Python 3.15. Telemetry is off in
+  both the client and the container.
+- **Embeddings** come from `BAAI/bge-small-en-v1.5` (33M parameters, downloaded from Hugging Face on first use) run
+  with `transformers` on this machine's GPU, not by Chroma (`rag/embed.py`). `--embedder` picks another; the index
+  and the server must use the same one.
+- **Passages** are paragraphs packed up to 800 characters (`get_rag_index.py --size`). Re-indexing a file replaces
+  its passages. Each question gets at most 3 (`--rag-k`), at most 1,500 characters in all, and only those within
+  cosine distance 0.34 (`--rag-distance`), so a question the documents don't cover gets none.
+- **In the prompt**, a model fine-tuned for tools (`chat_wiki`) sees the passages as a search it made,
+  `search( question)` and a tool result of "file: passage", the shape it learned to quote from; a model without
+  tools gets them as a system message. The page shows them in brackets, like a tool call.
+
+Tried on this README and `docs/plan-1b.md` as the documents (97 passages, indexed in 4 seconds). Retrieval found the
+passage holding the answer in the top 3 for 4 of 6 questions about them; 400-character passages did worse (3 of 6).
+The nearest passages of questions the documents answer were 0.26-0.35 away, and of those they don't ("Who was Alan
+Turing?", "How do I bake sourdough bread?") 0.42-0.49, except "Write a haiku about the sea." at 0.345, since the
+README talks about haikus. The models are the weak part: given a passage holding the answer, `chat_wiki` quotes the
+passage's start, as it was trained to with Wikipedia, rather than picking out the answer, and `chat_long` repeats
+itself. A fine-tune on question-passage-answer examples (SQuAD, say) is what would teach them to answer from it.
 
 ## Web UI
 
