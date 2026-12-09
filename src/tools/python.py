@@ -15,6 +15,7 @@ def command(name, image=IMAGE, timeout=TIMEOUT):
             "--read-only", "--tmpfs", "/tmp:rw,size=16m,noexec",  # nothing outside /tmp is writable, nothing there runs
             "--user", "65534:65534", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",  # nobody, no privileges
             "--memory", "256m", "--memory-swap", "256m", "--cpus", "1", "--pids-limit", "64",
+            "--pull", "never",  # available() pulls it: a pull here would print its progress into the output
             "--workdir", "/tmp", image,
             "timeout", "-s", "KILL", str(timeout), "python", "-I", "-"]  # killed inside, whatever the host does
 
