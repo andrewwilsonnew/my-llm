@@ -41,13 +41,15 @@ def load(name):
 # penalising them would make the model less and less likely to end its reply as a conversation grows.
 # A chat model may instead write the CALL token: what follows, up to the end of its line, is a tool call, which is
 # collected rather than shown. Returns (the text written, the call or None, how many tokens were generated).
-def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
+# penalise_prompt=False confines the repetition penalty to the tokens written here (see chat_reply).
+def stream(model, tok, ids, n, temperature, top_k, repetition_penalty, penalise_prompt=True):
     call_id = tok.tok.token_to_id(CALL) if hasattr(tok, "tok") else None
     stop = ({tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())) - {None}
     idx = torch.tensor([ids], device=device)
     sent, new, call, used = "", [], None, 0
     for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k,  # KV-cached
-                                         repetition_penalty=repetition_penalty, no_penalty_ids=(stop | {call_id}) - {None})):
+                                         repetition_penalty=repetition_penalty, no_penalty_ids=(stop | {call_id}) - {None},
+                                         penalise_prompt=penalise_prompt)):
         used = i + 1
         if nxt.item() in stop:
             break
@@ -71,6 +73,10 @@ def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
 # A chat reply, streamed, running the tools it calls: each call and its result are shown in brackets, added to the
 # conversation as an assistant message and a tool message, and the model continues from there. At most MAX_CALLS
 # calls and n tokens in all, so a model that keeps calling can't run forever.
+# Its repetition penalty applies to the reply's own tokens only: penalising the prompt's too stopped chat_wiki copying
+# from what a tool returned (Wikipedia openings quoted, of 40, fell from 28 to 19 at 1.1 and to 3 at 1.3), while
+# penalising the reply alone stopped its loops just as well (7 of 40 open-ended replies looped with no penalty, none
+# at 1.1) and kept the quoting (27).
 MAX_CALLS = 5
 
 def has_tools(tok):  # a model fine-tuned for tools has the call token (chat.py); others can't encode a tool message
@@ -99,7 +105,7 @@ def chat_reply(model, tok, messages, room, n, *sampling):
         convo, shown = with_passages(tok, convo, found)
         yield shown
     for calls in range(MAX_CALLS + 1):
-        text, call, used = yield from stream(model, tok, chat_prompt(tok, convo, room), n, *sampling)
+        text, call, used = yield from stream(model, tok, chat_prompt(tok, convo, room), n, *sampling, penalise_prompt=False)
         n -= used
         if call is None or calls == MAX_CALLS or n <= 0:
             return
