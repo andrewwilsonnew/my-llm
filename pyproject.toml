@@ -3,7 +3,8 @@ name = "my-llm"
 version = "0.1.0"
 description = "A small GPT written from scratch in PyTorch"
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.15"
 dependencies = [
     "torch>=2.14",
