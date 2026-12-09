@@ -6,6 +6,7 @@ from common import data_path, load_checkpoint, pick_device
 from chat import CALL, ROLES, chat_prompt, role_ids
 from tokenizer import encode_prompt
 from tools import TOOLS, run_tool
+from tools.wikipedia import cut
 from mcp_tools.client import connect
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
@@ -13,6 +14,7 @@ from mcp_tools.client import connect
 HERE = os.path.dirname(os.path.abspath(__file__))
 CKPTS = {}  # name -> path, filled from the command line in main()
 device = pick_device()
+retrieve = None  # with --rag: a function from a question to the passages to answer it from, or "" when none fit
 lock = threading.Lock()  # one generation at a time: they share the device, and only one model is kept loaded
 loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big checkpoints don't pile up in memory
 # Bound to localhost, requests must name it as their Host: a web page in the browser can then neither drive the server
@@ -71,8 +73,31 @@ def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
 # calls and n tokens in all, so a model that keeps calling can't run forever.
 MAX_CALLS = 5
 
+def has_tools(tok):  # a model fine-tuned for tools has the call token (chat.py); others can't encode a tool message
+    return hasattr(tok, "tok") and tok.tok.token_to_id(CALL) is not None
+
+# Retrieval (--rag), before the model writes anything: the passages that best match the user's last message are
+# added as if the model had searched for them, an assistant call search( question) and a tool message holding the
+# passages, "source: text". That is the shape a tool-using model was fine-tuned to answer from (chat_wiki quotes
+# what wikipedia returns). A model without tool tokens gets them as a system message instead. Either way the page
+# shows them in brackets, like a tool call, and sends them back with the history. Nothing is added when no passage
+# is near enough to the question.
+def with_passages(tok, convo, found):
+    query = " ".join(convo[-1]["content"].split())[:200].replace("[", "(").replace("]", ")").replace(") = ", ") - ")
+    if has_tools(tok):
+        convo = convo + [{"role": "assistant", "content": "", "tool_call": f"search( {query})"},
+                         {"role": "tool", "content": found}]
+    else:
+        convo = convo[:-1] + [{"role": "system", "content": f"Passages that may help:\n{found}"}, convo[-1]]
+    return convo, f" [search({query}) = {found}] "
+
 def chat_reply(model, tok, messages, room, n, *sampling):
     convo = list(messages)
+    if not has_tools(tok):  # tool calls and results in the history (from another model, or retrieval) as plain chat
+        convo = [{"role": m["role"], "content": m["content"]} for m in convo if m["role"] != "tool"]
+    if retrieve and (found := retrieve(convo[-1]["content"])):
+        convo, shown = with_passages(tok, convo, found)
+        yield shown
     for calls in range(MAX_CALLS + 1):
         text, call, used = yield from stream(model, tok, chat_prompt(tok, convo, room), n, *sampling)
         n -= used
@@ -191,6 +216,20 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(self, "path", "").startswith("/api/info"):  # path is unset for a malformed request line
             super().log_message(fmt, *a)
 
+RAG_CHARS = 1500  # ~375 tokens of passages: they share the 2,048-token context with the conversation
+
+def start_rag(args):
+    global retrieve
+    from rag.embed import Embedder  # loaded only for --rag: transformers takes seconds to import
+    from rag.store import Store
+    store = Store(args.rag, Embedder(args.embedder, device), args.chroma)
+    if not store.count():
+        raise SystemExit(f"Chroma collection {args.rag} is empty; index documents with get_rag_index.py")
+    # Square brackets made round ones: the page marks the passages, like a tool's result, with square brackets.
+    retrieve = lambda question: cut("\n\n".join(f"{source}: {text}" for source, text, _ in store.search(
+        question, args.rag_k, args.rag_distance)), RAG_CHARS).replace("[", "(").replace("]", ")")
+    print(f"retrieval: {store.count():,} passages in {args.rag} at {args.chroma}", flush=True)
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("ckpts", nargs="*", help="checkpoints to offer (default: every .pt and .safetensors in data/, except resumable .last.pt files)")
@@ -200,6 +239,12 @@ def main(argv=None):
                    help='an MCP server whose tools to offer: a command to start, e.g. "python src/mcp_tools/wikipedia_server.py", '
                         'or a URL; repeatable')
     p.add_argument("--mcp-tools", metavar="NAMES", help="offer only these of the MCP servers' tools (comma-separated)")
+    p.add_argument("--rag", metavar="COLLECTION", help="answer from the passages of this Chroma collection (get_rag_index.py)")
+    p.add_argument("--chroma", default="http://localhost:8765", help="--rag: the Chroma server's URL")
+    p.add_argument("--rag-k", type=int, default=3, help="--rag: passages per question, at most")
+    p.add_argument("--rag-distance", type=float, default=0.34,
+                   help="--rag: leave out passages farther than this from the question (cosine distance, 0-2)")
+    p.add_argument("--embedder", default="BAAI/bge-small-en-v1.5", help="--rag: the embedding model get_rag_index.py used")
     args = p.parse_args(argv)
     global local_only
     local_only = args.host in LOCAL_HOSTS  # --host 0.0.0.0 serves the network, under whatever name it is reached by
@@ -215,6 +260,8 @@ def main(argv=None):
     if missing := set(allow) - set(mcp_tools):
         raise SystemExit(f"no MCP tool {', '.join(sorted(missing))}; the servers have {', '.join(mcp_tools) or 'none'}")
     TOOLS.update({name: mcp_tools[name] for name in allow})
+    if args.rag:
+        start_rag(args)
     print(f"tools: {', '.join(TOOLS)}", flush=True)
     print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
