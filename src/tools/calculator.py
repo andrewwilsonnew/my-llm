@@ -40,7 +40,7 @@ def evaluate(node):
 
 # Integers exactly; other numbers to 10 significant figures, so 0.1 + 0.2 is 0.3 and 10 / 4 is 2.5. A whole expression
 # that is round(x, places) shows exactly that many places, so round(30 * 38.22, 2) is 1146.60, as money is written:
-# the model then copies the result instead of having to rewrite its digits, which a small model gets wrong.
+# the model then copies the result instead of rewriting its digits, which it gets wrong far more often.
 def format_number(x, places=None):
     if places:
         return f"{x:.{places}f}"
