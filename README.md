@@ -197,29 +197,38 @@ python src/serve.py data/chat_calc.safetensors
   are still most of the 1.08M tokens: a calculator conversation is ~65 tokens. An equal mix of any length was ~7M
   tokens, over an hour on this Mac, and its longest conversations ran out of GPU memory at batch 8.
 
-`pod/calc.sh` on a Runpod RTX 4090 ($0.89/h, Secure Cloud) took 15 minutes and about $0.23, of which the fine-tune
-was 64 seconds (625 steps of 16 conversations; val 2.972 -> **0.403**). On 20 new questions of each kind from the
+`pod/calc.sh` on a Runpod RTX 4090 ($0.89/h, Secure Cloud) took 12 minutes and about $0.18, of which the fine-tune
+was 93 seconds (625 steps of 16 conversations; val 3.004 -> **0.393**). On 20 new questions of each kind from the
 same templates, greedy (`python src/evaluate.py calc data/chat_long.safetensors data/chat_calc.safetensors`):
 
 | Kind | `chat_long` | `chat_calc` | | Kind | `chat_long` | `chat_calc` |
 |---|---|---|---|---|---|---|
-| plain | 0 | 17 | | split_bill | 0 | 8 |
+| plain | 0 | 18 | | split_bill | 0 | 20 |
 | bracketed | 0 | 18 | | change | 0 | 20 |
-| percent | 0 | 18 | | distance | 1 | 20 |
+| percent | 0 | 17 | | distance | 1 | 20 |
 | power | 0 | 19 | | average | 0 | 20 |
-| shopping | 0 | 15 | | area | 0 | 20 |
-| **all** | **1 of 200** | **175 of 200** | | | | |
+| shopping | 0 | 20 | | area | 0 | 19 |
+| **all** | **1 of 200** | **191 of 200** | | | | |
 
-`chat_calc` called the calculator for all 200, with the right expression each time. Its misses come after the call,
-where the reply has to change the digits instead of copying them: rounding a split bill to pennies (15.8225 became
-£15.83) or adding a thousands comma (1146.6 became £1,1146.60). Kinds whose reply copies the result score 17-20 of 20.
-The questions follow the training templates, so this shows it learned the mechanism, not how it handles other
-phrasings.
+`chat_calc` called the calculator for all 200. A first run, whose replies rounded sums of money to pennies and added
+thousands commas themselves, scored 175: the call was right every time, but rewriting the result's digits went wrong
+(15.8225 became £15.83, 1146.6 became £1,1146.60), with 8 of 20 bill splits right. Rounding in the call instead, so
+every reply copies its result, took shopping from 15 to 20 and bill splitting from 8 to 20. The questions follow the
+training templates, so this shows the mechanism works, not how it handles other phrasings.
 
 Chat, as in the long-context table below (`evaluate.py chat`, one model at a time since `chat_calc` has two more
-tokens): loss on the correct answer fell for the recall questions (1.675 -> 1.356 with no filler turns, 2.095 ->
-1.733 after 12) and the river after 12 turns (0.697 -> 0.529), but rose for the river asked at once (0.445 ->
-1.104). These are losses on one wording of each answer, so they partly measure phrasing.
+tokens), loss on the correct answer:
+
+| Asked | `chat_long` | first run | `chat_calc` |
+|---|---|---|---|
+| recall after 0 turns | 1.675 | 1.356 | 2.217 |
+| recall after 12 turns | 2.095 | 1.733 | 2.108 |
+| river after 0 turns | 0.445 | 1.104 | 1.027 |
+| river after 12 turns | 0.697 | 0.529 | 0.550 |
+
+The two fine-tunes differ only in three templates' money replies, yet moved recall from better than `chat_long`'s to
+worse: these are losses on one wording of each answer, too noisy to measure the drift. Both runs are worse on the
+river asked at once.
 
 ## Web UI
 
