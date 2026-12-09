@@ -26,12 +26,13 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/sample.py` | Generate text from a checkpoint |
 | `src/serve.py`, `src/web/index.html` | Web page for sampling from checkpoints, and chatting with fine-tuned ones |
 | `src/finetune.py`, `src/chat.py` | Chat fine-tuning (SFT) of a base checkpoint, and the chat template |
+| `src/tools/`, `src/get_calc_data.py` | Tools a chat model can call (so far a calculator), and the conversations that teach it to |
 | `src/get_chat_data.py` | Builds chat training data from `HuggingFaceTB/smol-smoltalk` |
 | `src/get_complete_works.py` | Builds `shakespeare_complete.txt` from Project Gutenberg #100 |
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 | `src/get_models.py` | Downloads trained models from the GitHub releases, checking each file's SHA-256 |
 | `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
-| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, and chat-answer scoring: the long-context tables below |
+| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, chat-answer scoring and arithmetic with the calculator: the tables below |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
@@ -163,6 +164,36 @@ python src/serve.py data/chat.safetensors            # the page shows a chat vie
 A trial on this Mac: the 23M 1%-Wikipedia model, fine-tuned for 2 epochs on 6,450 conversations that fit 256 tokens,
 went from 5.94 to 4.43 val loss on assistant replies in 4 minutes. It learned the format (replies open "Hello!" or
 "Here's…" and end on their own) but not much sense, as expected from that base.
+
+## Calculator
+
+A 100M model can't do arithmetic: asked for 347 x 29 it writes a plausible number. `chat_calc` calls a calculator
+instead, and `serve.py` runs the call and gives it the result.
+
+```sh
+python src/get_chat_data.py 1          # -> data/chat_train.jsonl, data/chat_val.jsonl (one train shard is enough)
+python src/get_calc_data.py            # -> data/calc_train.jsonl, data/calc_val.jsonl
+python src/finetune.py data/chat_long.safetensors --data data/calc_train.jsonl --val data/calc_val.jsonl \
+    --out data/chat_calc.safetensors --batch 8 --accum 2 --bf16 --eval-every 200
+python src/serve.py data/chat_calc.safetensors
+```
+
+- **The call.** The template gains a `<|tool_call|>` token and a `<|tool|>` role. An assistant message can end with
+  `<|tool_call|>calculator(347 * 29)` and a newline instead of `<|endoftext|>`; `serve.py` stops the model there, runs
+  the call, adds the result as a `<|tool|>` message and lets the model write a new assistant message that uses it.
+  In training the call is learned like the rest of the reply, and the result is context only, as user text is.
+  The page shows each call and its result in brackets, e.g. `[calculator(347 * 29) = 10063]`.
+- **The calculator** (`tools/calculator.py`) parses the expression and evaluates numbers, `+ - * / // % **`, brackets and
+  `sqrt()` only: never Python's `eval`, since the text comes from the model. It refuses numbers over 10^100 (so
+  `9 ** 9 ** 9` can't hang the server) and answers errors in words for the model to read. A reply makes at most 5
+  calls.
+- **The data** (`get_calc_data.py`): 8,000 generated conversations from 11 templates (sums, brackets, percentages,
+  powers and square roots, shopping, bill splitting, change, distance, averages, areas, and a follow-up question on
+  the last answer), each a question with random numbers, the call, the calculator's result and a reply using it;
+  mixed with 2,000 smoltalk conversations, so the model keeps chatting as before. Only short ones (up to 2,000
+  characters, ~500 tokens) and none that ask for arithmetic, so it never sees sums done without the calculator. They
+  are still most of the 1.08M tokens: a calculator conversation is ~65 tokens. An equal mix of any length was ~7M
+  tokens, over an hour on this Mac, and its longest conversations ran out of GPU memory at batch 8.
 
 ## Web UI
 

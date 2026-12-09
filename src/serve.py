@@ -3,8 +3,9 @@ from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
 from common import data_path, load_checkpoint, pick_device
-from chat import ROLES, chat_prompt, role_ids
+from chat import CALL, ROLES, chat_prompt, role_ids
 from tokenizer import encode_prompt
+from tools import run_tool
 
 # A web page for sampling from trained checkpoints. Standard library only: one HTML page plus a JSON API,
 # with generated text streamed back to the browser token by token as a chunked plain-text response.
@@ -35,14 +36,26 @@ def load(name):
 # and, for a chat model, at a role marker (it started writing the user's next turn itself). Those stop tokens are
 # exempt from the repetition penalty: a chat prompt always holds role markers, and earlier replies end in EOT, so
 # penalising them would make the model less and less likely to end its reply as a conversation grows.
+# A chat model may instead write the CALL token: what follows, up to the end of its line, is a tool call, which is
+# collected rather than shown. Returns (the text written, the call or None, how many tokens were generated).
 def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
+    call_id = tok.tok.token_to_id(CALL) if hasattr(tok, "tok") else None
     stop = ({tok.eot} | (role_ids(tok) if hasattr(tok, "tok") else set())) - {None}
     idx = torch.tensor([ids], device=device)
-    sent, new = "", []
+    sent, new, call, used = "", [], None, 0
     for i, nxt in enumerate(model.stream(idx, n, temperature=temperature, top_k=top_k,  # KV-cached
-                                         repetition_penalty=repetition_penalty, no_penalty_ids=stop)):
+                                         repetition_penalty=repetition_penalty, no_penalty_ids=(stop | {call_id}) - {None})):
+        used = i + 1
         if nxt.item() in stop:
             break
+        if call is not None:
+            call.append(nxt.item())
+            if "\n" in tok.decode(call):
+                break
+            continue
+        if nxt.item() == call_id:
+            call = []
+            continue
         new.append(nxt.item())
         text = tok.decode(new)
         if text.endswith("�") and i < n - 1:
@@ -50,6 +63,23 @@ def stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
         if len(text) > len(sent):
             yield text[len(sent):]
             sent = text
+    return tok.decode(new), None if call is None else tok.decode(call).strip(), used
+
+# A chat reply, streamed, running the tools it calls: each call and its result are shown in brackets, added to the
+# conversation as an assistant message and a tool message, and the model continues from there. At most MAX_CALLS
+# calls and n tokens in all, so a model that keeps calling can't run forever.
+MAX_CALLS = 5
+
+def chat_reply(model, tok, messages, room, n, *sampling):
+    convo = list(messages)
+    for calls in range(MAX_CALLS + 1):
+        text, call, used = yield from stream(model, tok, chat_prompt(tok, convo, room), n, *sampling)
+        n -= used
+        if call is None or calls == MAX_CALLS or n <= 0:
+            return
+        result = run_tool(call)
+        yield f" [{call} = {result}] "
+        convo += [{"role": "assistant", "content": text, "tool_call": call}, {"role": "tool", "content": result}]
 
 class Handler(BaseHTTPRequestHandler):
     # Chunked transfer encoding (how generations stream) is only defined for HTTP/1.1. The default, HTTP/1.0, made the
@@ -98,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404, {"error": "not found"})
 
     # /api/generate continues {"prompt"}; /api/chat replies to {"messages": [{"role", "content"}, ...]} with a chat
-    # checkpoint from finetune.py. Both stream the new text back.
+    # checkpoint from finetune.py, running any tool it calls. Both stream the new text back.
     def do_POST(self):
         try:  # read the whole body first: on a kept-alive connection, unread bytes would be taken as the next request
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -116,7 +146,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             req = json.loads(body)
             name, prompt = req["checkpoint"], str(req.get("prompt", ""))
-            messages = [{"role": m["role"], "content": str(m["content"])} for m in req.get("messages", [])]
+            messages = [{"role": m["role"], "content": str(m["content"]),
+                         **({"tool_call": str(m["tool_call"])} if m.get("tool_call") else {})}
+                        for m in req.get("messages", [])]
             if self.path == "/api/chat" and (not messages or any(m["role"] not in ROLES for m in messages)):
                 raise ValueError("messages")
             n = max(1, min(int(req.get("tokens", 300)), 2000))
@@ -135,14 +167,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "not a chat checkpoint; fine-tune one with finetune.py"})
             # A chat keeps room for the reply (up to a quarter of the context) and drops its oldest turns to fit.
             room = model.cfg.seq_len - min(n, model.cfg.seq_len // 4)
-            ids = chat_prompt(tok, messages, room) if self.path == "/api/chat" else encode_prompt(tok, prompt)
+            sampling = (temperature, top_k, repetition_penalty)
+            if self.path == "/api/chat":
+                pieces = chat_reply(model, tok, messages, room, n, *sampling)
+            else:
+                pieces = stream(model, tok, encode_prompt(tok, prompt), n, *sampling)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Transfer-Encoding", "chunked")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
             try:
-                for piece in stream(model, tok, ids, n, temperature, top_k, repetition_penalty):
+                for piece in pieces:
                     data = piece.encode()
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
                     self.wfile.flush()

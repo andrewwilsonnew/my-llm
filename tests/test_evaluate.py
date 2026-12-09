@@ -3,7 +3,7 @@ import pyarrow.parquet as pq
 import pytest
 from chat import add_chat_tokens
 from conftest import save_ckpt
-from evaluate import answer_loss, chat_cases, held_out_articles, loss_by_position
+from evaluate import answer_loss, calc_questions, chat_cases, held_out_articles, loss_by_position, score_reply
 from tokenizer import EOT
 from wikiclean import format_article
 
@@ -64,3 +64,22 @@ def test_positions_says_when_no_article_is_long_enough(run_script, tmp_path, tin
     save_ckpt(tiny_model(vocab=bpe.vocab_size), tmp_path / "a.pt", bpe)
     with pytest.raises(SystemExit, match="no held-out article"):
         run_script("evaluate.py", "positions", "a.pt", "--shard", "s.parquet", "--length", 100000)
+
+# calc: fresh questions of every kind, and scoring that counts only the model's own words, not the calculator's.
+def test_calc_questions_cover_each_kind_with_the_calculators_answer():
+    qs = calc_questions(3)
+    assert len(qs) == 3 * 10 and len({k for k, _, _ in qs}) == 10
+    assert qs[0][1] != calc_questions(3, seed=0)[0][1]  # not the training data's seed
+
+def test_score_reply_ignores_the_shown_calculator_result():
+    assert score_reply(" [calculator(17 * 23) = 391] 17 * 23 = 391.", "391") == (True, True)
+    assert score_reply(" [calculator(17 * 23) = 391] I don't know.", "391") == (False, True)
+    assert score_reply("It is 5,771,316,048.", "5771316048") == (True, False)
+    assert score_reply("Each pays £12.35.", "12.345") == (True, False)  # money: right to the penny
+    assert score_reply("About 12.", "12.345") == (False, False)
+
+def test_calc_eval_runs_from_the_command_line(run_script, tmp_path, tiny_model, chat_tok):
+    m = tiny_model(vocab=chat_tok.vocab_size, seq_len=256)
+    save_ckpt(m, tmp_path / "c.pt", chat_tok, chat=True)
+    out = run_script("evaluate.py", "calc", "c.pt", "--per-kind", 1)
+    assert "of 1 questions of each kind" in out and "shopping" in out and "of 10" in out

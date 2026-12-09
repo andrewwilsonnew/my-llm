@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 from model import Config, GPT
-from chat import ROLES
-from tokenizer import EOT, BPETokenizer
+from chat import CHAT_TOKENS
+from tokenizer import BPETokenizer
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -35,9 +35,9 @@ def bpe(tiny_text):
     return BPETokenizer.train(tiny_text, 300)
 
 @pytest.fixture
-def chat_tok(bpe):  # the tiny BPE plus the chat role tokens
+def chat_tok(bpe):  # the tiny BPE plus the chat role and tool-call tokens
     tok = copy.deepcopy(bpe)
-    tok.add_special([EOT, *ROLES.values()])
+    tok.add_special(CHAT_TOKENS)
     return tok
 
 # serve.main() with a server that returns at once instead of serving forever, so a test can call main() and then look

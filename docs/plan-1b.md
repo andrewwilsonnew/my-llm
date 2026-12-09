@@ -163,9 +163,9 @@ than training the student, and architecture changes, whose gains are small besid
 
 ## Tools: a calculator, Wikipedia, Python and MCP
 
-None of this exists yet: `serve.py` streams the model's text and nothing else. It is the change with the largest
-effect on how useful the model is, because it works round what a 1B model is worst at (recalling facts, doing
-sums) instead of pushing against it. A model this size can't hold much of the world in its weights, but answering
+Pieces 1 and 2 below (the tool-call format and the calculator) now exist: see the README's Calculator section.
+Tools are the change with the largest effect on how useful the model is, because they work round what a 1B model
+is worst at (recalling facts, doing sums) instead of pushing against it. A model this size can't hold much of the world in its weights, but answering
 from a passage in front of it is far easier, and `evaluate.py chat` already shows the 2,048-token model using
 what is in its context.
 

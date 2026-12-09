@@ -1,6 +1,6 @@
 import pytest
 import torch
-from chat import ROLES, add_chat_tokens, encode_chat, fit_chat, fit_chats
+from chat import CHAT_TOKENS, add_chat_tokens, encode_chat, fit_chat, fit_chats
 from conftest import save_ckpt
 from tokenizer import CharTokenizer
 
@@ -37,7 +37,7 @@ def test_add_chat_tokens_grows_vocab_and_keeps_weights(tiny_model, bpe):
     tok, m = copy.deepcopy(bpe), tiny_model(vocab=bpe.vocab_size)
     old = m.embed.weight.detach().clone()
     add_chat_tokens(m, tok)
-    assert tok.vocab_size == bpe.vocab_size + len(ROLES)  # EOT was already there
+    assert tok.vocab_size == bpe.vocab_size + len(CHAT_TOKENS) - 1  # EOT was already there
     assert m.cfg.vocab_size == tok.vocab_size == m.embed.weight.shape[0]
     assert torch.equal(m.embed.weight[:old.shape[0]], old)
     assert m.head.weight is m.embed.weight  # still tied
@@ -52,8 +52,25 @@ def test_batched_fit_matches_one_at_a_time(chat_tok):
     convos = [CONVO, CONVO[1:3], [{"role": "user", "content": "line one\nline two\n\nline four"},
                                   {"role": "assistant", "content": "  spaced  \n reply \n"}],
               [{"role": "assistant", "content": ""}], CONVO[1:2]]
+    convos += [CALC, CALC[:2], [{"role": "assistant", "content": "", "tool_call": "calculator(1)"}]]
     for max_len in (5, 12, 20, 30, 1000):
         assert fit_chats(chat_tok, convos, max_len) == [fit_chat(chat_tok, c, max_len) for c in convos]
+
+# A tool call: the assistant's call ends its message in place of EOT, and the tool's result is context, not trained on.
+CALC = [{"role": "user", "content": "What is 17 * 23?"},
+        {"role": "assistant", "content": "Let me see.", "tool_call": "calculator(17 * 23)"},
+        {"role": "tool", "content": "391"}, {"role": "assistant", "content": "391."}]
+
+def test_tool_call_template_and_mask(chat_tok):
+    ids, mask = encode_chat(chat_tok, CALC)
+    assert decode(chat_tok, ids) == ("<|user|>\nWhat is 17 * 23?\n<|assistant|>\nLet me see.<|tool_call|>calculator(17 * 23)\n"
+                                     "<|tool|>\n391\n<|assistant|>\n391.<|endoftext|>")
+    assert decode(chat_tok, [i for i, k in zip(ids, mask, strict=True) if k]) == \
+        "Let me see.<|tool_call|>calculator(17 * 23)\n391.<|endoftext|>"
+
+def test_fit_chat_can_end_at_a_tool_call(chat_tok):
+    call = encode_chat(chat_tok, CALC[:2])[0]
+    assert fit_chat(chat_tok, CALC, len(call))[0] == call  # the call is a reply: worth training on alone
 
 # finetune.py's inputs in tmp_path: base.pt (a tiny BPE model) and d.jsonl with n short conversations, plus one whose
 # first reply is too long for the context window if long_reply.
@@ -72,7 +89,7 @@ def test_finetune_runs_end_to_end(run_script, tmp_path, tiny_model, bpe):
                      "--out", "chat.pt")
     assert "d.jsonl: 40 conversations (1 dropped" in out and "steps (1 epochs of" in out
     ckpt = torch.load(tmp_path / "chat.pt")
-    assert ckpt["chat"] and ckpt["cfg"]["vocab_size"] == bpe.vocab_size + len(ROLES)
+    assert ckpt["chat"] and ckpt["cfg"]["vocab_size"] == bpe.vocab_size + len(CHAT_TOKENS) - 1
 
 
 def test_finetune_writes_a_result_even_if_val_never_improves(run_script, tmp_path, tiny_model, bpe):

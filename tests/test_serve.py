@@ -3,7 +3,7 @@ import pytest
 import torch
 import common
 import serve
-from chat import ROLES, add_chat_tokens
+from chat import CALL, CHAT_TOKENS, ROLES, add_chat_tokens
 from conftest import SRC, save_ckpt
 from tokenizer import CharTokenizer, encode_prompt
 
@@ -34,6 +34,54 @@ def test_stream_never_sends_half_a_character(chat_tok):
     assert len(ids) > len("café ☕")
     pieces = run_stream(chat_tok, ids)
     assert "".join(pieces) == "café ☕" and not any("�" in p for p in pieces)
+
+# Tool calls: the call is collected, not shown, and chat_reply runs it and lets the model continue.
+
+class Calls(Scripted):  # a different fixed list of ids for each generation, as the model writes a call then a reply
+    def __init__(self, scripts):
+        self.scripts = iter(scripts)
+
+    def stream(self, idx, n, **kw):
+        self.ids = next(self.scripts)
+        return super().stream(idx, n, **kw)
+
+def call_ids(tok, text, call):
+    return tok.encode(text) + [tok.tok.token_to_id(CALL)] + tok.encode(call + "\n") + tok.encode("not run")
+
+def run_stream_result(tok, ids, n=50):
+    gen = serve.stream(Scripted(ids), tok, tok.encode("x"), n, 0.8, 50, 1.0)
+    pieces = []
+    while True:
+        try:
+            pieces.append(next(gen))
+        except StopIteration as done:
+            return pieces, done.value
+
+def test_stream_collects_a_tool_call_without_showing_it(chat_tok):
+    pieces, (text, call, used) = run_stream_result(chat_tok, call_ids(chat_tok, "Let me see.", "calculator(2 * 3)"))
+    assert "".join(pieces) == text == "Let me see." and call == "calculator(2 * 3)"
+    assert used < len(call_ids(chat_tok, "Let me see.", "calculator(2 * 3)"))  # stopped at the call's newline
+
+def test_stream_returns_no_call_for_a_plain_reply(chat_tok):
+    assert run_stream_result(chat_tok, chat_tok.encode("Hi") + [chat_tok.eot])[1][1] is None
+
+def test_chat_reply_runs_the_call_and_continues(chat_tok):
+    model = Calls([call_ids(chat_tok, "", "calculator(17 * 23)"), chat_tok.encode("391.") + [chat_tok.eot]])
+    reply = "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "17 * 23?"}], 100, 50, 0.8, 50, 1.0))
+    assert reply == " [calculator(17 * 23) = 391] 391."
+
+def test_chat_reply_stops_after_max_calls(chat_tok, monkeypatch):
+    monkeypatch.setattr(serve, "MAX_CALLS", 2)
+    model = Calls([call_ids(chat_tok, "", "calculator(1 + 1)")] * 5)
+    reply = "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "again"}], 100, 1000, 0.8, 50, 1.0))
+    assert reply.count("= 2]") == 2
+
+def test_chat_reply_stops_when_the_token_budget_is_spent(chat_tok):
+    script = call_ids(chat_tok, "", "calculator(1 + 1)")
+    model = Calls([script] * 5)
+    used = len(script) - len(chat_tok.encode("not run"))
+    reply = "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "again"}], 100, used, 0.8, 50, 1.0))
+    assert reply == ""  # the call used the whole budget: no room to run it and reply
 
 # Over HTTP.
 
@@ -90,7 +138,7 @@ def test_page_and_checkpoint_list(server):
 def test_info(server):
     base, chat = (json.loads(get(f"{server}/api/info/{n}")[1]) for n in ("base.pt", "chat.pt"))
     assert (base["chat"], chat["chat"]) == (False, True)
-    assert chat["vocab"] == base["vocab"] + len(ROLES) and chat["base"] == "base.pt"
+    assert chat["vocab"] == base["vocab"] + len(CHAT_TOKENS) - 1 and chat["base"] == "base.pt"
     with pytest.raises(urllib.error.HTTPError) as e:
         get(server + "/api/info/nope.pt")
     assert e.value.code == 404
@@ -105,6 +153,12 @@ def test_chat_replies_only_with_a_chat_checkpoint(server):
     assert post(server + "/api/chat", {"checkpoint": "chat.pt", "messages": msgs, "tokens": 8})[0] == 200
     status, error = post(server + "/api/chat", {"checkpoint": "base.pt", "messages": msgs})
     assert status == 400 and "not a chat checkpoint" in error
+
+def test_chat_takes_earlier_tool_calls_and_results(server):
+    # The page sends a reply's calls back as an assistant message with its tool_call and the tool's result.
+    msgs = [{"role": "user", "content": "17 * 23?"}, {"role": "assistant", "content": "", "tool_call": "calculator(17 * 23)"},
+            {"role": "tool", "content": "391"}, {"role": "assistant", "content": "391."}, {"role": "user", "content": "x2?"}]
+    assert post(server + "/api/chat", {"checkpoint": "chat.pt", "messages": msgs, "tokens": 8})[0] == 200
 
 @pytest.mark.parametrize("path,body,code", [
     ("/api/generate", {"checkpoint": "nope.pt"}, 404),
