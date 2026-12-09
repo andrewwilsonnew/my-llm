@@ -185,8 +185,8 @@ python src/serve.py data/chat_calc.safetensors
   the call, adds the result as a `<|tool|>` message and lets the model write a new assistant message that uses it.
   In training the call is learned like the rest of the reply, and the result is context only, as user text is.
   The page shows each call and its result in brackets, e.g. `[calculator(347 * 29) = 10063]`.
-- **The calculator** (`tools/calculator.py`) parses the expression and evaluates numbers, `+ - * / // % **`, brackets and
-  `sqrt()` only: never Python's `eval`, since the text comes from the model. It refuses numbers over 10^100 (so
+- **The calculator** (`tools/calculator.py`) parses the expression and evaluates numbers, `+ - * / // % **`, brackets,
+  `sqrt(x)` and `round(x, places)` only: never Python's `eval`, since the text comes from the model. It refuses numbers over 10^100 (so
   `9 ** 9 ** 9` can't hang the server) and answers errors in words for the model to read. A reply makes at most 5
   calls.
 - **The data** (`get_calc_data.py`): 8,000 generated conversations from 11 templates (sums, brackets, percentages,
