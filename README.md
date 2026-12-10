@@ -465,6 +465,10 @@ python src/serve.py data/bpe.safetensors data/wiki.safetensors --port 9000
 - A checkpoint that fails to load (a truncated download, a foreign file) shows the reason on the page.
 - It binds to localhost and answers only requests addressed to localhost, with a JSON content type, so other web
   pages open in your browser can't use it. `--host 0.0.0.0` exposes it to your network with no authentication.
+- `--log FILE` appends a line of JSON per generation: the time, the client (and a reverse proxy's
+  `X-Forwarded-For`), the checkpoint, the question (a chat's last message) or prompt, the reply as the page showed
+  it, each tool call with its exact result, the settings, and whether the reader pressed Stop. The file is created
+  readable only by you. `tail -f FILE | jq` follows it.
 
 ## IntelliJ IDEA / PyCharm
 

@@ -70,6 +70,12 @@ def test_chat_reply_runs_the_call_and_continues(chat_tok):
     reply = "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "17 * 23?"}], 100, 50, 0.8, 50, 1.0))
     assert reply == " [calculator(17 * 23) = 391] 391."
 
+def test_chat_reply_records_each_call_and_its_exact_result(chat_tok):
+    model = Calls([call_ids(chat_tok, "", "calculator(2 ** 10)"), chat_tok.encode("1024.") + [chat_tok.eot]])
+    calls = []
+    reply = "".join(serve.chat_reply(model, chat_tok, [{"role": "user", "content": "?"}], 100, 50, 0.8, 50, 1.0, calls=calls))
+    assert calls == [{"call": "calculator(2 ** 10)", "result": "1024"}] and reply.endswith("1024.")
+
 def test_chat_reply_stops_after_max_calls(chat_tok, monkeypatch):
     monkeypatch.setattr(serve, "MAX_CALLS", 2)
     model = Calls([call_ids(chat_tok, "", "calculator(1 + 1)")] * 5)
@@ -101,10 +107,11 @@ def server(tmp_path_factory, bpe):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     proc = subprocess.Popen([sys.executable, str(SRC / "serve.py"), d / "base.pt", d / "chat.pt", d / "my run.pt", d / "broken.safetensors",
-                             "--port", str(port)],
+                             "--port", str(port), "--log", d / "generations.jsonl"],
                             env={**os.environ, "PYTHONPATH": str(SRC)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
     url = f"http://127.0.0.1:{port}"
+    SERVER_LOG.append(d / "generations.jsonl")
     for _ in range(120):  # startup imports torch; give it up to a minute
         try:
             urllib.request.urlopen(url + "/api/checkpoints", timeout=1)
@@ -116,6 +123,8 @@ def server(tmp_path_factory, bpe):
     yield url
     proc.terminate()
     proc.wait(timeout=10)
+
+SERVER_LOG = []  # the server fixture's --log file
 
 def get(url):
     with urllib.request.urlopen(url, timeout=30) as r:
@@ -290,3 +299,32 @@ def test_serving_the_network_accepts_any_host(tmp_path, no_server):
     assert serve.local_only is False
     serve.main([str(tmp_path / "a.pt")])
     assert serve.local_only is True
+
+
+# --log: one line of JSON per generation, readable only by its owner.
+
+def logged():
+    return [json.loads(line) for line in SERVER_LOG[0].read_text().splitlines()]
+
+def test_log_records_the_question_reply_and_settings(server):
+    before = len(logged())
+    msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello."},
+            {"role": "user", "content": "what is 2 + 2?"}]
+    status, reply = post(server + "/api/chat", {"checkpoint": "chat.pt", "messages": msgs, "tokens": 8, "temperature": 0.5})
+    req = urllib.request.Request(server + "/api/generate", method="POST", headers={"Content-Type": "application/json",
+                                 "X-Forwarded-For": "203.0.113.7"},
+                                 data=json.dumps({"checkpoint": "base.pt", "prompt": "the cat", "tokens": 4}).encode())
+    with urllib.request.urlopen(req, timeout=60) as r:
+        completion = r.read().decode()
+    chat, gen = logged()[before:]
+    assert (chat["endpoint"], chat["checkpoint"], chat["question"], chat["turns"], chat["system"]) == \
+           ("chat", "chat.pt", "what is 2 + 2?", 4, "Be brief.")
+    assert chat["reply"] == reply and chat["tool_calls"] == [] and chat["stopped"] is False
+    assert (chat["tokens"], chat["temperature"], chat["client"], chat["forwarded_for"]) == (8, 0.5, "127.0.0.1", None)
+    assert (gen["endpoint"], gen["prompt"], gen["reply"], gen["forwarded_for"]) == ("generate", "the cat", completion, "203.0.113.7")
+    assert os.stat(SERVER_LOG[0]).st_mode & 0o077 == 0  # questions are private
+
+def test_rejected_requests_are_not_logged(server):
+    before = len(logged())
+    post(server + "/api/chat", {"checkpoint": "base.pt", "messages": [{"role": "user", "content": "hi"}]})
+    assert len(logged()) == before
