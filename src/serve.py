@@ -1,4 +1,4 @@
-import argparse, glob, json, os, threading
+import argparse, glob, json, os, threading, time
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
@@ -22,6 +22,7 @@ loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big che
 # nor, by pointing its own domain at 127.0.0.1 (DNS rebinding), read its replies. main() lifts this for --host.
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 local_only = True
+log_file = None  # with --log: an open file that each generation is appended to as a line of JSON
 
 def load(name):
     if name not in loaded:
@@ -96,21 +97,25 @@ def with_passages(tok, convo, found):
                          {"role": "tool", "content": found}]
     else:
         convo = convo[:-1] + [{"role": "system", "content": f"Passages that may help:\n{found}"}, convo[-1]]
-    return convo, f" [search({query}) = {found}] "
+    return convo, f"search({query})"
 
-def chat_reply(model, tok, messages, room, n, *sampling):
+# calls, if given, collects each tool call and its exact result, {"call", "result"}, retrieval's search included.
+def chat_reply(model, tok, messages, room, n, *sampling, calls=None):
+    calls = [] if calls is None else calls
     convo = list(messages)
     if not has_tools(tok):  # tool calls and results in the history (from another model, or retrieval) as plain chat
         convo = [{"role": m["role"], "content": m["content"]} for m in convo if m["role"] != "tool"]
     if retrieve and (found := retrieve(convo[-1]["content"])):
-        convo, shown = with_passages(tok, convo, found)
-        yield shown
-    for calls in range(MAX_CALLS + 1):
+        convo, search = with_passages(tok, convo, found)
+        calls.append({"call": search, "result": found})
+        yield f" [{search} = {found}] "
+    for made in range(MAX_CALLS + 1):
         text, call, used = yield from stream(model, tok, chat_prompt(tok, convo, room), n, *sampling, penalise_prompt=False)
         n -= used
-        if call is None or calls == MAX_CALLS or n <= 0:
+        if call is None or made == MAX_CALLS or n <= 0:
             return
         result = run_tool(call)
+        calls.append({"call": call, "result": result})
         # Shown with square brackets made round: the page reads a result as ending at the first "]" (a printed list
         # would end it early). The model is given the result exactly.
         yield f" [{call} = {result.replace('[', '(').replace(']', ')')}] "
@@ -203,8 +208,9 @@ class Handler(BaseHTTPRequestHandler):
             # A chat keeps room for the reply (up to a quarter of the context) and drops its oldest turns to fit.
             room = model.cfg.seq_len - min(n, model.cfg.seq_len // 4)
             sampling = (temperature, top_k, repetition_penalty)
+            calls, shown, start, stopped = [], [], time.time(), False
             if self.path == "/api/chat":
-                pieces = chat_reply(model, tok, messages, room, n, *sampling)
+                pieces = chat_reply(model, tok, messages, room, n, *sampling, calls=calls)
             else:
                 pieces = stream(model, tok, encode_prompt(tok, prompt), n, *sampling)
             self.send_response(200)
@@ -214,12 +220,35 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 for piece in pieces:
+                    shown.append(piece)
                     data = piece.encode()
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True  # the browser pressed Stop; free the lock for the next request
+                stopped = True
+            if log_file:
+                self.log_generation(req, messages, prompt, "".join(shown), calls, stopped, time.time() - start)
+
+    # One line of JSON per generation, for --log: who asked (the proxy's X-Forwarded-For too, since behind a reverse
+    # proxy every request comes from 127.0.0.1), what they asked (a chat's last message: the page sends the whole
+    # history each time, so earlier turns are in earlier lines), the reply as the page showed it (tool calls in
+    # brackets), and each call with its exact result. Written under the generation lock, so lines never interleave.
+    def log_generation(self, req, messages, prompt, reply, calls, stopped, seconds):
+        record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "client": self.client_address[0],
+                  "forwarded_for": self.headers.get("X-Forwarded-For"), "checkpoint": req["checkpoint"],
+                  "endpoint": self.path.removeprefix("/api/"),
+                  **({"question": messages[-1]["content"], "turns": len(messages),
+                      "system": next((m["content"] for m in messages if m["role"] == "system"), None)}
+                     if self.path == "/api/chat" else {"prompt": prompt}),
+                  "reply": reply, "tool_calls": calls, "stopped": stopped, "seconds": round(seconds, 2),
+                  **{k: req[k] for k in ("tokens", "temperature", "top_k", "repetition_penalty") if k in req}}
+        try:
+            log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            log_file.flush()
+        except (OSError, ValueError) as e:  # a full disk mustn't take the server down
+            print(f"--log: can't write: {e}", flush=True)
 
     def log_message(self, fmt, *a):
         if not getattr(self, "path", "").startswith("/api/info"):  # path is unset for a malformed request line
@@ -261,9 +290,11 @@ def main(argv=None):
     p.add_argument("--rerank", default="cross-encoder/ms-marco-MiniLM-L6-v2",
                    help="--rag: a cross-encoder to order the nearest 20 passages, or none (rag/rerank.py)")
     p.add_argument("--rag-min-score", type=float, default=0.0, help="--rag with a reranker: leave out passages scored below this")
+    p.add_argument("--log", metavar="FILE",
+                   help="append each question, reply and tool call to FILE as a line of JSON (questions are private: keep it so)")
     p.add_argument("--embedder", default="BAAI/bge-small-en-v1.5", help="--rag: the embedding model get_rag_index.py used")
     args = p.parse_args(argv)
-    global local_only
+    global local_only, log_file
     local_only = args.host in LOCAL_HOSTS  # --host 0.0.0.0 serves the network, under whatever name it is reached by
     # A run's .last.pt is for resuming it, not a finished model; name one on the command line to sample it anyway.
     found = sorted(p for p in glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors"))
@@ -285,6 +316,10 @@ def main(argv=None):
         TOOLS["python"] = run_python
     if args.rag:
         start_rag(args)
+    if args.log:
+        fd = os.open(args.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)  # only you can read what people asked
+        log_file = os.fdopen(fd, "a", encoding="utf-8")
+        print(f"logging generations to {args.log}", flush=True)
     print(f"tools: {', '.join(TOOLS)}", flush=True)
     print(f"serving {len(CKPTS)} checkpoint(s) on {device} at http://{args.host}:{args.port}", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
