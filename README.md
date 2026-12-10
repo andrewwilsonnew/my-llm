@@ -21,10 +21,14 @@
 >
 > *Output from the ~$50 training.*
 
-A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
-The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
-SwiGLU feed-forward, causal attention via `scaled_dot_product_attention` with optional grouped-query attention, and
-tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
+A GPT written from scratch in PyTorch: a 100M-parameter model pretrained on English Wikipedia, fine-tuned for chat,
+taught to call tools (a calculator, a Wikipedia lookup over the Model Context Protocol, and Python run in a locked-down
+Docker sandbox), and to answer from your own documents through retrieval (RAG, with Chroma). It follows the recipe of
+Llama-style LLMs: RoPE positions, RMSNorm pre-norm, SwiGLU feed-forward, causal attention via
+`scaled_dot_product_attention` with grouped-query attention, and tied input/output embeddings. It trains and runs on
+Apple Silicon (MPS), CUDA or CPU; the larger runs used rented GPUs (Runpod, scripts in `pod/`), and the trained models
+are on the [releases](https://github.com/andrewwilsonnew/my-llm/releases). A web page (`serve.py`) chats with them and
+shows each tool call. It began with Shakespeare, and those first models are here too.
 
 | File | What it does |
 |---|---|
@@ -45,7 +49,7 @@ tied input/output embeddings. Runs on Apple Silicon (MPS), CUDA or CPU.
 | `src/get_wikipedia.py` | Builds a text file of any % of English Wikipedia from `wikimedia/wikipedia`, up to all 41 shards |
 | `src/get_models.py` | Downloads trained models from the GitHub releases, checking each file's SHA-256 |
 | `src/export.py` | Converts older `.pt` checkpoints to `.safetensors` |
-| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, chat-answer scoring, arithmetic with the calculator and Wikipedia lookups: the tables below |
+| `src/evaluate.py` | Loss by position on held-out Wikipedia articles, chat-answer scoring, and each tool and skill: arithmetic, Wikipedia lookups, Python, retrieval, and reading from passages: the tables below |
 
 `data/shakespeare.txt` (Tiny Shakespeare, 1.1MB) and `data/shakespeare_complete.txt` (complete works, 5.4MB)
 are included; both are public domain. Everything the scripts download, cache and train goes in `data/` too
