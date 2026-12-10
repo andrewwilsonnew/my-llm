@@ -328,3 +328,22 @@ def test_rejected_requests_are_not_logged(server):
     before = len(logged())
     post(server + "/api/chat", {"checkpoint": "base.pt", "messages": [{"role": "user", "content": "hi"}]})
     assert len(logged()) == before
+
+
+# Link previews: the page names a summary and an image, absolute with --public-url, which apps such as WhatsApp need.
+
+def test_page_has_a_link_preview_and_serves_its_image(server):
+    page = get(server + "/")[1]
+    assert 'property="og:title"' in page and 'property="og:image" content="/og.png"' in page
+    with urllib.request.urlopen(server + "/og.png", timeout=30) as r:
+        assert r.headers["Content-Type"] == "image/png" and r.read().startswith(b"\x89PNG")
+
+def test_public_url_makes_the_preview_absolute(tmp_path, no_server, monkeypatch):
+    (tmp_path / "a.pt").touch()
+    monkeypatch.setattr(serve, "public_url", "")
+    serve.main([str(tmp_path / "a.pt"), "--public-url", "https://llm.example.com/"])
+    page = serve.page().decode()
+    assert 'property="og:image" content="https://llm.example.com/og.png"' in page
+    assert 'property="og:url" content="https://llm.example.com/"' in page
+    serve.main([str(tmp_path / "a.pt"), "--public-url", 'https://x"><script>'])
+    assert "<script>" not in serve.page().decode().split("<style>")[0]  # escaped into the attribute
