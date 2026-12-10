@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>my-llm</title>
+<!-- What a link preview (WhatsApp, Slack, iMessage...) shows. serve.py --public-url makes the image and URL absolute,
+     which most apps require. The image is og.png, rendered from og.html with headless Chrome (README). -->
+<meta name="description" content="A 100M-parameter GPT written from scratch in PyTorch and trained on Wikipedia. Chat with it: it does sums with a calculator, looks things up in Wikipedia and runs Python.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="my-llm: a GPT written from scratch">
+<meta property="og:description" content="A 100M-parameter GPT written from scratch in PyTorch and trained on Wikipedia. Chat with it: it does sums with a calculator, looks things up in Wikipedia and runs Python.">
+<meta property="og:url" content="/">
+<meta property="og:image" content="/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="my-llm answering 'What is the meaning of life?'">
+<meta name="twitter:card" content="summary_large_image">
 <style>
   :root { --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6b66; --line: #deddd8; --accent: #2f5fd0; --card: #fff; --user: #eef2fb; }
   @media (prefers-color-scheme: dark) {

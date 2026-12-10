@@ -469,6 +469,11 @@ python src/serve.py data/bpe.safetensors data/wiki.safetensors --port 9000
   `X-Forwarded-For`), the checkpoint, the question (a chat's last message) or prompt, the reply as the page showed
   it, each tool call with its exact result, the settings, and whether the reader pressed Stop. The file is created
   readable only by you. `tail -f FILE | jq` follows it.
+- A link to the page shows a preview (WhatsApp, Slack, iMessage): a summary and `src/web/og.png`. Apps fetch the
+  image themselves and most need its full address, so behind a reverse proxy pass `--public-url https://your.host`.
+  The image is rendered from `src/web/og.html`: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  --headless --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 --screenshot=src/web/og.png
+  src/web/og.html`.
 
 ## IntelliJ IDEA / PyCharm
 

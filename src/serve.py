@@ -1,4 +1,4 @@
-import argparse, glob, json, os, threading, time
+import argparse, glob, html, json, os, threading, time
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import torch
@@ -22,6 +22,7 @@ loaded = {}  # name -> (model, tokenizer, info); holds a single entry so big che
 # nor, by pointing its own domain at 127.0.0.1 (DNS rebinding), read its replies. main() lifts this for --host.
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 local_only = True
+public_url = ""  # with --public-url: the address people open the page at, for link previews
 log_file = None  # with --log: an open file that each generation is appended to as a line of JSON
 
 def load(name):
@@ -121,6 +122,15 @@ def chat_reply(model, tok, messages, room, n, *sampling, calls=None):
         yield f" [{call} = {result.replace('[', '(').replace(']', ')')}] "
         convo += [{"role": "assistant", "content": text, "tool_call": call}, {"role": "tool", "content": result}]
 
+# The page, with its link preview's URL and image made absolute when --public-url is given: WhatsApp and most other
+# apps that unfurl a link ignore a relative og:image. Read per request, so editing index.html needs no restart.
+def page():
+    doc = open(os.path.join(HERE, "web", "index.html"), "rb").read()
+    if public_url:
+        doc = doc.replace(b'content="/og.png"', f'content="{public_url}/og.png"'.encode())
+        doc = doc.replace(b'property="og:url" content="/"', f'property="og:url" content="{public_url}/"'.encode())
+    return doc
+
 class Handler(BaseHTTPRequestHandler):
     # Chunked transfer encoding (how generations stream) is only defined for HTTP/1.1. The default, HTTP/1.0, made the
     # framing invalid, and Chromium browsers then show the chunk sizes in the text. Every non-streamed reply sets
@@ -154,7 +164,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.host_ok():
             return
         if self.path == "/":
-            self.send(200, open(os.path.join(HERE, "web", "index.html"), "rb").read(), "text/html; charset=utf-8")
+            self.send(200, page(), "text/html; charset=utf-8")
+        elif self.path == "/og.png":  # the link preview's image
+            self.send(200, open(os.path.join(HERE, "web", "og.png"), "rb").read(), "image/png")
         elif self.path == "/api/checkpoints":
             self.send(200, {"checkpoints": list(CKPTS), "device": device, "tools": list(TOOLS), "rag": rag_collection})
         elif self.path.startswith("/api/info/"):
@@ -290,11 +302,14 @@ def main(argv=None):
     p.add_argument("--rerank", default="cross-encoder/ms-marco-MiniLM-L6-v2",
                    help="--rag: a cross-encoder to order the nearest 20 passages, or none (rag/rerank.py)")
     p.add_argument("--rag-min-score", type=float, default=0.0, help="--rag with a reranker: leave out passages scored below this")
+    p.add_argument("--public-url", metavar="URL", default="",
+                   help="the address people open the page at, e.g. https://llm.example.com, so link previews show its image")
     p.add_argument("--log", metavar="FILE",
                    help="append each question, reply and tool call to FILE as a line of JSON (questions are private: keep it so)")
     p.add_argument("--embedder", default="BAAI/bge-small-en-v1.5", help="--rag: the embedding model get_rag_index.py used")
     args = p.parse_args(argv)
-    global local_only, log_file
+    global local_only, log_file, public_url
+    public_url = html.escape(args.public_url.rstrip("/"), quote=True)
     local_only = args.host in LOCAL_HOSTS  # --host 0.0.0.0 serves the network, under whatever name it is reached by
     # A run's .last.pt is for resuming it, not a finished model; name one on the command line to sample it anyway.
     found = sorted(p for p in glob.glob(data_path("*.pt")) + glob.glob(data_path("*.safetensors"))
