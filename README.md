@@ -10,6 +10,17 @@
 [![python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![pytorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 
+> [!NOTE]
+> **Q:** What is the meaning of life?
+>
+> **A:** The meaning of life can be divided into several pieces. The first piece, which states that life is essential
+> for personal and professional growth, is the concept of nature. It describes how certain things or experiences are
+> happening, like a happy, happy, and well-being. Then, it proposes a relationship between the physical world and
+> human experiences, resulting in a sense of purpose. Finally, the idea of making time for activities that bring you
+> joy and relaxation is another powerful aspect of life.
+>
+> *Output from the ~$50 training.*
+
 A small GPT written from scratch in PyTorch, trained on Shakespeare and (as a trial) Wikipedia.
 The model is the same recipe as Llama-style LLMs, at toy scale: RoPE positions, RMSNorm pre-norm,
 SwiGLU feed-forward, causal attention via `scaled_dot_product_attention` with optional grouped-query attention, and
